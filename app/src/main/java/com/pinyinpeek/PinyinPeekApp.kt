@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.pinyinpeek.camera.LastView
+import com.pinyinpeek.ocr.OcrEngine
+import com.pinyinpeek.ocr.OcrSelfTest
 import com.pinyinpeek.translation.DictionaryEngine
 import com.pinyinpeek.translation.Models
 import com.pinyinpeek.translation.PrepareModelsWorker
@@ -26,10 +28,12 @@ class PinyinPeekApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        OcrEngine.init(this)
         // Every process start, which includes the first launch after install.
         scope.launch {
             if (!Models.prepare(this@PinyinPeekApp)) PrepareModelsWorker.enqueue(this@PinyinPeekApp, needsNetwork = true)
         }
+        scope.launch { OcrSelfTest.run(this@PinyinPeekApp) }
     }
 }
 

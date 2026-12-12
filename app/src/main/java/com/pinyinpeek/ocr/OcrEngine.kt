@@ -1,14 +1,9 @@
 package com.pinyinpeek.ocr
 
+import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Rect
 import android.graphics.RectF
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.Text
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlin.coroutines.resume
+import android.util.Log
 
 /** One recognised character with its box in image pixels. */
 data class OcrChar(val char: Char, val box: RectF)
@@ -39,84 +34,102 @@ data class OcrResult(
     }
 }
 
-/** On-device Chinese text recognition via ML Kit. */
+/**
+ * Which on-device recogniser reads the text.
+ *
+ * The choice is the user's: [MLKIT] unless they pick [COLOROS] in settings. Nothing
+ * switches engines behind their back — [COLOROS] that turns out to be unavailable falls
+ * back to ML Kit for that read, and says so in the log.
+ */
+enum class OcrEngineChoice(val key: String, val label: String) {
+    MLKIT("mlkit", "ML Kit"),
+    COLOROS("coloros", "ColorOS OCR"),
+    ;
+
+    companion object {
+        fun of(key: String?): OcrEngineChoice = entries.firstOrNull { it.key == key } ?: MLKIT
+    }
+}
+
+/**
+ * On-device Chinese text recognition, with per-character boxes.
+ *
+ * [recognize] is the whole public surface: callers say "read this bitmap" and get
+ * [OcrResult] back, whichever engine is selected.
+ */
 object OcrEngine {
 
-    private val recognizer by lazy {
-        TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+    private const val TAG = "OcrEngine"
+    private const val PREFS = "pinyin_peek_settings"
+    private const val KEY_ENGINE = "ocr_engine"
+
+    @Volatile private var appContext: Context? = null
+
+    @Volatile private var choice: OcrEngineChoice = OcrEngineChoice.MLKIT
+
+    /** What the phone said last time it was asked about ColorOS OCR. Null until asked. */
+    @Volatile private var colorOs: ColorOsAvailability? = null
+
+    /** Called once from [com.pinyinpeek.PinyinPeekApp] so [recognize] can reach the phone. */
+    fun init(context: Context) {
+        appContext = context.applicationContext
+        choice = OcrEngineChoice.of(
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ENGINE, null)
+        )
+        Log.i(TAG, "engine=${choice.key} selected")
+    }
+
+    /** The engine the user picked. */
+    fun choice(): OcrEngineChoice = choice
+
+    /** Remembers [engine] as the user's choice. Takes effect on the next read. */
+    fun select(context: Context, engine: OcrEngineChoice) {
+        choice = engine
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_ENGINE, engine.key).apply()
+        Log.i(TAG, "engine=${engine.key} selected by user")
+    }
+
+    /**
+     * Whether ColorOS OCR can be used here. Asked once per process, because the answer
+     * only changes when the phone's software does.
+     */
+    suspend fun colorOsAvailability(): ColorOsAvailability {
+        colorOs?.let { return it }
+        val context = appContext
+        val answer = if (context == null) {
+            ColorOsAvailability(false, "no application context")
+        } else {
+            ColorOsOcr.probe(context).also { colorOs = it }
+        }
+        Log.i(TAG, "coloros available=${answer.available} (${answer.reason})")
+        return answer
     }
 
     /** Loads the bundled model by recognising a blank image. */
-    suspend fun warmUp() { recognize(Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)) }
+    suspend fun warmUp() { MlKitOcr.recognize(Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)) }
 
     /** Recognises Chinese text in [bitmap], with per-character boxes. */
-    suspend fun recognize(bitmap: Bitmap): OcrResult = suspendCancellableCoroutine { cont ->
-        val image = InputImage.fromBitmap(bitmap, 0)
-        recognizer.process(image)
-            .addOnSuccessListener { visionText ->
-                val found = visionText.textBlocks.flatMap { it.lines }
-                val lines = found.mapNotNull(::toLine)
-                val confidence = if (found.isEmpty()) 0f else found.map { it.confidence }.average().toFloat()
-                cont.resume(OcrResult(inReadingOrder(lines), confidence))
-            }
-            .addOnFailureListener {
-                cont.resume(OcrResult.EMPTY)
-            }
-    }
+    suspend fun recognize(bitmap: Bitmap): OcrResult = recognizeAs(choice, bitmap)
 
-    /** Vertical text reads in columns from right to left; ML Kit returns them left to right. */
-    private fun inReadingOrder(lines: List<OcrLine>): List<OcrLine> {
-        if (lines.count { it.vertical == true } <= lines.count { it.vertical == false }) return lines
-        val widths = lines.flatMap { l -> l.chars.map { it.box.width() } }.sorted()
-        val charWidth = widths[widths.size / 2]
-        fun x(line: OcrLine) = line.chars.map { it.box.centerX() }.average().toFloat()
-
-        // A column may come back in several pieces, so group by x before ordering by y.
-        val columns = mutableListOf<MutableList<OcrLine>>()
-        for (line in lines.sortedByDescending(::x)) {
-            val column = columns.lastOrNull()
-            if (column != null && x(column.last()) - x(line) < charWidth * 0.6f) column += line
-            else columns += mutableListOf(line)
-        }
-        return columns.flatMap { c -> c.sortedBy { it.chars.first().box.top } }
-    }
-
-    private fun toLine(line: Text.Line): OcrLine? {
-        val lineBox = line.boundingBox
-        val chars = mutableListOf<OcrChar>()
-        val elements = line.elements
-        if (elements.isEmpty()) {
-            if (lineBox != null) chars += splitEvenly(line.text, lineBox)
-        } else {
-            for (el in elements) {
-                val elText = el.text.filterNot { it.isWhitespace() }
-                if (elText.isEmpty()) continue
-                val symbols = el.symbols.filter { it.boundingBox != null && it.text.isNotBlank() }
-                val symText = symbols.joinToString("") { it.text.trim() }
-                if (symbols.isNotEmpty() && symText == elText && symbols.all { it.text.trim().length == 1 }) {
-                    symbols.forEach { s -> chars += OcrChar(s.text.trim()[0], RectF(s.boundingBox!!)) }
-                } else {
-                    val box = el.boundingBox ?: lineBox ?: continue
-                    chars += splitEvenly(elText, box)
+    /**
+     * Recognises with [engine], falling back to ML Kit if that engine cannot read here.
+     * Public so the on-device self test can compare both engines on one picture.
+     */
+    suspend fun recognizeAs(engine: OcrEngineChoice, bitmap: Bitmap): OcrResult {
+        if (engine == OcrEngineChoice.COLOROS) {
+            val available = colorOsAvailability()
+            if (available.available) {
+                val result = ColorOsOcr.recognize(bitmap)
+                if (result != null) {
+                    Log.i(TAG, "engine=coloros read ${result.lines.size} line(s), ${result.text.length} char(s)")
+                    return result
                 }
-            }
-        }
-        return if (chars.isEmpty()) null else OcrLine(chars)
-    }
-
-    /** Divides [box] into equal cells along its long axis, one per character. */
-    private fun splitEvenly(text: String, box: Rect): List<OcrChar> {
-        val cs = text.filterNot { it.isWhitespace() }
-        if (cs.isEmpty()) return emptyList()
-        val vertical = box.height() > box.width() * 1.5f && cs.length > 1
-        return cs.mapIndexed { i, c ->
-            if (vertical) {
-                val step = box.height().toFloat() / cs.length
-                OcrChar(c, RectF(box.left.toFloat(), box.top + i * step, box.right.toFloat(), box.top + (i + 1) * step))
+                Log.w(TAG, "engine=coloros read failed, falling back to mlkit")
             } else {
-                val step = box.width().toFloat() / cs.length
-                OcrChar(c, RectF(box.left + i * step, box.top.toFloat(), box.left + (i + 1) * step, box.bottom.toFloat()))
+                Log.w(TAG, "engine=coloros unavailable, falling back to mlkit: ${available.reason}")
             }
         }
+        return MlKitOcr.recognize(bitmap)
     }
 }
