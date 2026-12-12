@@ -39,9 +39,9 @@ private val PILL_BG = Color(0xE6000000)
 private class Label(
     val text: TextLayoutResult,
     val rect: Rect,
-    val pad: Float,
     val rotated: Boolean,
-    /** Where the text starts inside the pill along its reading direction. */
+    /** Where the text starts inside the pill, from its top-left corner (top-right when [rotated]). */
+    val dx: Float,
     val dy: Float,
 )
 
@@ -85,15 +85,17 @@ internal fun AnnotationOverlay(
                     style = Stroke(if (i == selected) 2.5.dp.toPx() else 1.dp.toPx()),
                 )
             }
+            // All pills before any text: neighbours overlap over small characters, and a
+            // pill drawn later would cover the end of the syllable before it.
+            labels.forEach { l -> drawRoundRect(PILL_BG, l.rect.topLeft, l.rect.size, radius) }
             labels.forEach { l ->
-                drawRoundRect(PILL_BG, l.rect.topLeft, l.rect.size, radius)
                 if (l.rotated) {
                     withTransform({
-                        translate(l.rect.right - l.pad, l.rect.top + l.dy)
+                        translate(l.rect.right - l.dx, l.rect.top + l.dy)
                         rotate(90f, Offset.Zero)
                     }) { drawText(l.text) }
                 } else {
-                    drawText(l.text, topLeft = Offset(l.rect.left + l.pad, l.rect.top + l.dy))
+                    drawText(l.text, topLeft = Offset(l.rect.left + l.dx, l.rect.top + l.dy))
                 }
             }
         }
@@ -105,6 +107,9 @@ private fun RectF.scaled(s: Float) = Rect(left * s, top * s, right * s, bottom *
 /** Bridges to [LabelGeometry], which works in Android geometry so it can be tested off-device. */
 private fun Rect.asRectF() = RectF(left, top, right, bottom)
 private fun RectF.asRect() = Rect(left, top, right, bottom)
+
+/** The gap before something [inner] long in the middle of [outer]. */
+private fun centred(outer: Float, inner: Int) = ((outer - inner) / 2f).coerceAtLeast(0f)
 
 private fun layoutLabels(
     words: List<AnnotatedWord>, scale: Float, measurer: TextMeasurer, density: Density,
@@ -147,10 +152,10 @@ private fun layoutLabels(
 
     val pinyin = words.flatMap { it.chars }.filter { it.pinyin.isNotEmpty() }.map { c ->
         val box = c.box.scaled(scale)
-        val rect = LabelGeometry.pinyinRect(box.asRectF(), size).asRect()
+        val rect = LabelGeometry.pinyinRect(box.asRectF(), size, pinyinBase).asRect()
         val text = autosize(c.pinyin, PINYIN_COLOR, pinyinBase, 1, rect.width - pad * 2, rect.height)
         // Flush with the bottom of the pill, which is what sits over the character.
-        Label(text, rect, pad, false, (rect.height - text.size.height).coerceAtLeast(0f))
+        Label(text, rect, false, centred(rect.width, text.size.width), (rect.height - text.size.height).coerceAtLeast(0f))
     }
 
     val taken = (pinyin.map { it.rect } + charBoxes.map { it.deflate(size * 0.12f) }).toMutableList()
@@ -160,7 +165,7 @@ private fun layoutLabels(
         // box, so the same word always lands in the same place.
         var label: Label? = null
         for (lines in intArrayOf(1, 2)) {
-            val rect = LabelGeometry.glossRect(box.asRectF(), size, lines, w.vertical).asRect()
+            val rect = LabelGeometry.glossRect(box.asRectF(), size, glossBase, lines, w.vertical).asRect()
             if (taken.any { it.overlaps(rect.deflate(1f)) }) continue
             val text = if (w.vertical) {
                 autosize(w.gloss, GLOSS_COLOR, glossBase, lines, rect.height - pad * 2, rect.width)
@@ -170,7 +175,11 @@ private fun layoutLabels(
             // A gloss cut short says less than no gloss at all.
             if (text.hasVisualOverflow) continue
             taken += rect
-            label = Label(text, rect, pad, w.vertical, 0f)
+            label = if (w.vertical) {
+                Label(text, rect, true, centred(rect.width, text.size.height), centred(rect.height, text.size.width))
+            } else {
+                Label(text, rect, false, centred(rect.width, text.size.width), centred(rect.height, text.size.height))
+            }
             break
         }
         label

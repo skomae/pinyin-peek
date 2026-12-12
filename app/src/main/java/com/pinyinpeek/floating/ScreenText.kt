@@ -43,6 +43,22 @@ suspend fun readScreen(screen: Bitmap, annotator: WordAnnotator): ScreenText {
     return ScreenText(words, groupLines(lines))
 }
 
+/**
+ * Reads [part], the piece of the screen that starts [top] pixels down, and keeps the lines
+ * that [wants] accepts. Every block comes back on its own, with the words in it.
+ */
+suspend fun readPart(part: Bitmap, top: Float, annotator: WordAnnotator, wants: (RectF) -> Boolean): List<ScreenText> {
+    val lines = OcrEngine.recognize(part).lines.filter { l -> l.text.any { it.isHan() } }
+        .map { l -> if (top == 0f) l else OcrLine(l.chars.map { c -> c.copy(box = RectF(c.box).apply { offset(0f, top) }) }) }
+        .filter { wants(it.box) }
+    val words = annotator.annotate(lines).filter { w -> w.text.any { it.isHan() } }
+    val blocks = groupLines(lines)
+    val owner = words.groupBy { w ->
+        blocks.indexOfFirst { it.box.contains(w.box.centerX(), w.box.centerY()) }
+    }
+    return blocks.mapIndexed { i, b -> ScreenText(owner[i].orEmpty(), listOf(b)) }
+}
+
 internal fun groupLines(lines: List<OcrLine>): List<TextBlock> {
     val blocks = mutableListOf<TextBlock>()
     val vertical = lines.filter { it.vertical == true }
@@ -83,8 +99,12 @@ suspend fun translated(chinese: String): String {
  * when the engine has nothing; the block's pinyin when even the dictionary has nothing.
  * No block is dropped, so the layer can never come out blank.
  */
-suspend fun ScreenText.inEnglish(): ScreenText {
-    val out = blocks.map { withEnglish(it) }
+suspend fun ScreenText.inEnglish(): ScreenText = copy(blocks = inEnglish(listOf(this)).single().blocks)
+
+/** The same for several pieces read together, so a failing engine is judged on all of them. */
+suspend fun inEnglish(texts: List<ScreenText>): List<ScreenText> {
+    val done = texts.map { t -> t.copy(blocks = t.blocks.map { t.withEnglish(it) }) }
+    val out = done.flatMap { it.blocks }
     val translated = out.count { it.english.isNotEmpty() }
     val glossed = out.count { it.english.isEmpty() && !it.pinyinOnly && it.fallback.isNotEmpty() }
     val pinyin = out.count { it.english.isEmpty() && it.pinyinOnly && it.fallback.isNotEmpty() }
@@ -92,8 +112,8 @@ suspend fun ScreenText.inEnglish(): ScreenText {
     if (out.isNotEmpty() && translated == 0 && EnglishAvailability.canAsk()) EnglishAvailability.noteFailure()
     else if (translated > 0) EnglishAvailability.noteSuccess()
     Log.d("PinyinPeek", "floating: english $translated/${out.size} blocks, $glossed glossed, $pinyin pinyin" +
-        (EnglishAvailability.reason()?.let { " ($it)" } ?: ""))
-    return copy(blocks = out)
+        " (${EnglishAvailability.line()})")
+    return done
 }
 
 /** The words whose boxes sit in [b], so a block can say what its words mean. */

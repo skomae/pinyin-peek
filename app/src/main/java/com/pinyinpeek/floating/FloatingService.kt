@@ -14,7 +14,6 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Point
 import android.graphics.RectF
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
@@ -23,10 +22,10 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
-import android.widget.ImageView
 import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.setValue
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -43,6 +42,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -61,7 +61,10 @@ class FloatingService : Service() {
     private val prefs by lazy { settings(this) }
     private val windows by lazy { getSystemService(WindowManager::class.java) }
 
-    private var button: ImageView? = null
+    private var button: ButtonView? = null
+    /** How many reads are going on. */
+    private var reading = 0
+        set(value) { field = value; button?.working = value > 0 }
     private var capture: ScreenCapture? = null
     private var job: Job? = null
     /** What to do once the user has allowed reading the screen. */
@@ -70,15 +73,23 @@ class FloatingService : Service() {
 
     // Read by Compose.
     private var labels by mutableStateOf<ScreenText?>(null)
+    private var liveLabels by mutableStateOf<List<LiveAreas.Area<ScreenText>>>(emptyList(), referentialEqualityPolicy())
+    private val areas = LiveAreas<ScreenText> { (capture ?: return@LiveAreas null).glance(it) }
+    /** [areas] compares whole screens at times, so it has a thread of its own, and only that one may use it. */
+    private val deciding = Dispatchers.Default.limitedParallelism(1)
     private var labelsTouchable by mutableStateOf(false)
     private var style by mutableStateOf(Style.PINYIN)
     /** Why the English labels are glosses or pinyin, said once in the menu. Null when English works. */
     private var notice by mutableStateOf<String?>(null)
+    /** True when [notice] reports a stand-in: the model is not answering. */
+    private var noticeWarn by mutableStateOf(false)
+    /** What stood in for the last read, so the menu can still say it after the labels are gone. */
+    private var standingIn: String? = null
 
     private val menu: OverlayWindow by lazy {
         OverlayWindow(this) {
             val p = button?.layoutParams as? WindowManager.LayoutParams
-            FloatingMenu(style, notice, buttonX = (p?.x ?: 0).toFloat(), buttonY = (p?.y ?: 0).toFloat(), reading = capture != null,
+            FloatingMenu(style, notice, noticeWarn, buttonX = (p?.x ?: 0).toFloat(), buttonY = (p?.y ?: 0).toFloat(), reading = capture != null,
                 onStyle = { style = it; prefs.edit().putString("floating_style", it.name).apply(); onStylePicked() },
                 onSelect = { begin(Task.SELECT) }, onScreen = { begin(Task.SCREEN) }, onLive = { begin(Task.LIVE) },
                 onOpenApp = { closeMenu(); openApp(Intent.ACTION_MAIN) },
@@ -88,6 +99,7 @@ class FloatingService : Service() {
     }
     private val labelWindow: OverlayWindow by lazy {
         OverlayWindow(this) {
+            LiveLabels(liveLabels, style)
             ScreenLabels(labels, style, labelsTouchable,
                 onPleco = { stopTask(); PlecoIntegration.lookUp(this, it) }, onClose = ::stopTask)
         }
@@ -133,7 +145,10 @@ class FloatingService : Service() {
         capture?.resize()
         menu.hide()
         // A still of the old screen no longer fits; live mode just reads again.
-        if (labelsTouchable) stopTask() else if (labelWindow.isShowing) { labels = null; labelWindow.show(touchable = false) }
+        if (labelsTouchable) stopTask() else if (labelWindow.isShowing) {
+            scope.launch(deciding) { areas.reset() }
+            liveLabels = emptyList(); labelWindow.show(touchable = false)
+        }
         placeButton()
     }
 
@@ -173,15 +188,7 @@ class FloatingService : Service() {
     @SuppressLint("ClickableViewAccessibility")
     private fun addButton() {
         val params = overlayParams(buttonSize, buttonSize, 0)
-        val view = ImageView(this).apply {
-            val pad = buttonSize / 4
-            setPadding(pad, pad, pad, pad)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL; setColor(0xE6121B14.toInt())
-                setStroke((1.5f * resources.displayMetrics.density).toInt(), GLOW)
-            }
-            setOnClickListener { onButton() }
-        }
+        val view = ButtonView(this).apply { working = reading > 0; setOnClickListener { onButton() } }
         val slop = ViewConfiguration.get(this).scaledTouchSlop
         var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var dragging = false
         // Screen positions: the window moves with the finger, so positions inside it would jitter.
@@ -230,12 +237,7 @@ class FloatingService : Service() {
 
     /** The button is a stop button while anything is going on. */
     private fun showTask() {
-        val busy = job != null || labels != null
-        button?.apply {
-            visibility = View.VISIBLE
-            setImageResource(if (busy) R.drawable.ic_floating_stop else R.drawable.ic_floating)
-            contentDescription = if (busy) "Stop reading the screen" else "Read Chinese on this screen"
-        }
+        button?.apply { visibility = View.VISIBLE; stops = job != null || labels != null }
     }
 
     private fun onButton() {
@@ -304,7 +306,7 @@ class FloatingService : Service() {
     private fun stopTask() {
         job?.cancel(); job = null
         capture?.pause()
-        labels = null; labelsTouchable = false
+        labels = null; liveLabels = emptyList(); labelsTouchable = false
         labelWindow.hide()
         showTask()
     }
@@ -325,7 +327,8 @@ class FloatingService : Service() {
             return
         }
         val t0 = SystemClock.elapsedRealtime()
-        val text = read(screen)
+        reading++
+        val text = try { read(screen) } finally { reading-- }
         Log.d("PinyinPeek", "floating: ${text.words.size} words, ${text.blocks.size} blocks in ${SystemClock.elapsedRealtime() - t0}ms")
         if (text.isEmpty) { say("No Chinese found on this screen"); return }
         labelsTouchable = true
@@ -343,38 +346,68 @@ class FloatingService : Service() {
     }
 
     /**
-     * Reads again each time the screen changes. The labels are part of what is captured,
-     * so they are always taken away before reading, and what the screen looks like with
-     * them on is what later changes are measured against.
+     * Keeps the screen labelled while it changes. [LiveAreas] decides which labels go and
+     * what is read again, so something moving in one place leaves the others alone.
      */
-    private suspend fun live(capture: ScreenCapture) {
+    private suspend fun live(capture: ScreenCapture) = coroutineScope {
         labelsTouchable = false
+        withContext(deciding) { areas.reset() }
+        liveLabels = emptyList()
         labelWindow.show(touchable = false)
         capture.resume()
-        var restless = 0
         while (true) {
-            labels = null
-            capture.awaitStill(stillMs = 300, maxMs = 1500)
-            val (screen, before) = capture.snapshot() ?: continue
-            val text = read(screen)
-            // Scrolled on while reading: the labels would land in the wrong place. Something
-            // that never stops moving, like a video, gets them anyway.
-            if (capture.print()?.differsFrom(before) == true && ++restless < 3) continue
-            restless = 0
-            labels = text
-            refreshNotice(text)
-            val shownAt = SystemClock.elapsedRealtime()
-            delay(250)
-            val shown = capture.print() ?: continue
-            if (shown.differsFrom(before, ignored = text.covered())) continue
-            while (capture.print()?.differsFrom(shown) != true) delay(ScreenCapture.POLL_MS)
-            delay((shownAt + MIN_SHOWN_MS - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+            val print = capture.print()
+            if (print != null) {
+                val t = SystemClock.elapsedRealtime()
+                val own = listOfNotNull(buttonRect())
+                val (read, shown, took) = withContext(deciding) {
+                    val began = SystemClock.elapsedRealtime()
+                    Triple(areas.step(print.luma, own, t), areas.shown, SystemClock.elapsedRealtime() - began)
+                }
+                if (took > 30) Log.d("PinyinPeek", "live: deciding took ${took}ms")
+                showLive(shown)
+                if (read != null) launch { reading++; try { readLive(capture, read) } finally { reading-- } }
+            }
+            delay(LIVE_STEP_MS)
         }
     }
 
-    /** Roughly where the labels are: the text and one character around it. */
-    private fun ScreenText.covered() =
-        blocks.map { b -> RectF(b.box).apply { inset(-b.lineHeight * 2, -b.lineHeight) } }
+    private suspend fun readLive(capture: ScreenCapture, read: LiveAreas.Read) {
+        val t0 = SystemClock.elapsedRealtime()
+        val top = read.crop.top.toInt().coerceAtLeast(0)
+        val (shot, picture) = withContext(Dispatchers.Default) {
+            capture.atOnce { capture.snapshot(top, read.crop.bottom.toInt()) to capture.look(read.crop) }.let { it.first to it.second?.gray() }
+        }
+        val (part, print) = shot ?: return withContext(deciding) { areas.abandon(read, t0) }
+        withContext(deciding) { areas.began(read, print.luma, picture) }
+        val found = withContext(Dispatchers.Default) {
+            val texts = readPart(part, top.toFloat(), annotator, read::wants)
+            part.recycle()
+            val t1 = SystemClock.elapsedRealtime()
+            val out = if (style == Style.ENGLISH) inEnglish(texts) else texts
+            Log.d("PinyinPeek", "live: read ${if (read.page) "the page" else "rows $top to ${top + read.crop.height().toInt()}"}: " +
+                "${texts.size} blocks in ${t1 - t0}ms, english ${SystemClock.elapsedRealtime() - t1}ms")
+            out.map { t ->
+                val b = t.blocks.first()
+                LiveAreas.Found(b.chinese, b.box, RectF(b.box).apply { inset(-b.lineHeight * 2, -b.lineHeight * 1.6f) }, t)
+            }
+        }
+        showLive(withContext(deciding) { areas.deliver(read, found, SystemClock.elapsedRealtime()); areas.shown })
+        refreshNotice(ScreenText(emptyList(), liveLabels.flatMap { it.value.blocks }))
+    }
+
+    private fun showLive(shown: List<LiveAreas.Area<ScreenText>>) {
+        if (shown === liveLabels) return
+        val old = liveLabels.toSet(); val new = shown.toSet()
+        val moved = new.count { it !in old && it.scrolled != 0f }
+        Log.d("PinyinPeek", "live: ${(new - old).size} shown, ${(old - new).size} taken away, ${(new intersect old).size} left alone, $moved moved with the page, last by ${areas.went}")
+        liveLabels = shown
+    }
+
+    /** Where the button is, with a little room for its edge. */
+    private fun buttonRect(): RectF? = (button?.layoutParams as? WindowManager.LayoutParams)?.let {
+        RectF(it.x - 8f, it.y - 8f, it.x + buttonSize + 8f, it.y + buttonSize + 8f)
+    }
 
     // ---------- english ----------
 
@@ -389,29 +422,46 @@ class FloatingService : Service() {
         scope.launch { Models.prepare(this@FloatingService) }
     }
 
-    /** The menu's one line: what is wrong with English, and what is standing in for it. */
+    /**
+     * The menu's one line: which translation source is live, and what is standing in for
+     * it when a block of the last read wasn't translated. Recomputed on every read, but
+     * only pushed to the menu when the words actually change.
+     */
     private fun refreshNotice(text: ScreenText? = labels) {
-        val cause = if (style == Style.ENGLISH) EnglishAvailability.reason() else null
+        if (style != Style.ENGLISH) { notice = null; noticeWarn = false; return }
+        val line = EnglishAvailability.line()
         val blocks = text?.blocks.orEmpty()
-        val glossed = blocks.count { it.english.isEmpty() && it.fallback.isNotEmpty() && !it.pinyinOnly }
-        val pinyin = blocks.count { it.english.isEmpty() && it.pinyinOnly }
-        val standingIn = when {
-            cause == null -> null
-            blocks.isEmpty() -> null
-            pinyin == 0 -> "showing dictionary glosses"
-            glossed == 0 -> "showing pinyin"
-            else -> "showing dictionary glosses and pinyin"
+        if (blocks.isNotEmpty()) {
+            val glossed = blocks.count { it.english.isEmpty() && it.fallback.isNotEmpty() && !it.pinyinOnly }
+            val pinyin = blocks.count { it.english.isEmpty() && it.pinyinOnly }
+            standingIn = when {
+                blocks.none { it.english.isEmpty() } -> null
+                pinyin == 0 -> "showing dictionary glosses"
+                glossed == 0 -> "showing pinyin"
+                else -> "showing dictionary glosses and pinyin"
+            }
         }
-        notice = when {
-            cause == null -> null
-            standingIn == null -> cause
-            else -> "$cause — $standingIn"
+        // A line that already says nothing is standing in ("No model — showing dictionary
+        // glosses") doesn't need the suffix again; a stale one from an older read must not
+        // contradict a model that answers now.
+        val working = EnglishAvailability.canAsk()
+        if (working && blocks.isEmpty()) standingIn = null
+        val next = when {
+            standingIn == null -> line
+            line.contains("showing") -> line
+            else -> "$line — $standingIn"
+        }
+        val warn = !working
+        if (next != notice || warn != noticeWarn) {
+            Log.d("PinyinPeek", "floating: menu says \"$next\"")
+            notice = next
+            noticeWarn = warn
         }
     }
 
     /** Picking English again asks the model again, so a recovered network is noticed at once. */
     private fun onStylePicked() {
-        if (style == Style.ENGLISH) { refreshNotice(); probeEnglish() } else notice = null
+        if (style == Style.ENGLISH) { refreshNotice(); probeEnglish() } else { notice = null; noticeWarn = false }
     }
 
     private fun openApp(action: String) {
@@ -423,9 +473,7 @@ class FloatingService : Service() {
 
     companion object {
         private const val ACTION_TURN_OFF = "com.pinyinpeek.FLOATING_OFF"
-        private const val GLOW = 0xFF7EF29A.toInt()
-        /** Keeps live labels from flickering over things that never stop moving. */
-        private const val MIN_SHOWN_MS = 900L
+        private const val LIVE_STEP_MS = 50L
 
         @SuppressLint("StaticFieldLeak") // Cleared in onDestroy.
         private var running: FloatingService? = null

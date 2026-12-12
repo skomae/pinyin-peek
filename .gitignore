@@ -19,3 +19,9 @@ captures/
 # Keystores
 *.jks
 *.keystore
+
+# ML Kit translation model pack, provisioned locally: pulled off a device that already
+# downloaded it and copied into the APK at build time. 43 MB of binary model data — it is
+# never committed. Keep your copy between checkouts; see "The translation pack on your
+# machine" in README.md for the two commands that save and restore it.
+models/mlkit-translate/

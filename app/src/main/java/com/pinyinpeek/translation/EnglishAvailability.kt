@@ -61,13 +61,15 @@ object EnglishAvailability {
     }
 
     /**
-     * What is wrong with English, in plain words, or null when it is working. Said once
-     * in the menu; never as a toast, and never by changing the style behind the user.
+     * The menu's one line about translation, in plain words: which of the three sources is
+     * live. Said once, never as a toast and never by changing the style behind the user.
+     * The style stays ENGLISH either way; when there is no model, the labels below are
+     * dictionary glosses or pinyin standing in for a translation.
      */
-    fun reason(): String? = when {
-        canAsk() -> null
-        modelBusy() -> "The translation model is still loading"
-        modelReady() -> "Google's translation model isn't answering"
-        else -> "Google's translation model isn't on the phone and can't be downloaded"
+    fun line(): String = when {
+        canAsk() -> "Using ${Models.sourcePhrase() ?: "the model"}"
+        modelBusy() -> "Downloading the model"
+        modelReady() -> "The model isn't answering — showing dictionary glosses"
+        else -> "No model — showing dictionary glosses"
     }
 }

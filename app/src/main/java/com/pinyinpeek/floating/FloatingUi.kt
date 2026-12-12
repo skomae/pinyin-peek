@@ -23,6 +23,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
@@ -48,7 +49,7 @@ enum class Style { PINYIN, ENGLISH }
 /** The choices next to the floating button. */
 @Composable
 fun FloatingMenu(
-    style: Style, notice: String?, buttonX: Float, buttonY: Float, reading: Boolean,
+    style: Style, notice: String?, noticeWarn: Boolean, buttonX: Float, buttonY: Float, reading: Boolean,
     onStyle: (Style) -> Unit, onSelect: () -> Unit, onScreen: () -> Unit, onLive: () -> Unit,
     onOpenApp: () -> Unit, onStopReading: () -> Unit, onTurnOff: () -> Unit, onDismiss: () -> Unit,
 ) {
@@ -74,9 +75,12 @@ fun FloatingMenu(
                     FilterChip(style == Style.PINYIN, { onStyle(Style.PINYIN) }, { Text("Pinyin + words") })
                     FilterChip(style == Style.ENGLISH, { onStyle(Style.ENGLISH) }, { Text("English") })
                 }
-                // Said once, in words: English stays chosen, and what is drawn below is a stand-in.
-                // No toast, no banner over the screen, nothing to dismiss.
-                if (notice != null) Text(notice, fontSize = 12.sp, color = Color(0xFFFFC97A),
+                // Said once, in words: which translation source is live, and — when there is
+                // no model — that English stays chosen while a stand-in is drawn. Amber for a
+                // stand-in, grey for a plain report of what is working. No toast, no banner
+                // over the screen, nothing to dismiss.
+                if (notice != null) Text(notice, fontSize = 12.sp,
+                    color = if (noticeWarn) Color(0xFFFFC97A) else Color(0xFFA9B3AB),
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp))
                 HorizontalDivider(color = Color(0xFF333B35))
                 MenuItem(Icons.Default.PhotoCamera, "Open Pinyin Peek", null, onOpenApp)
@@ -152,6 +156,26 @@ fun ScreenLabels(text: ScreenText?, style: Style, touchable: Boolean, onPleco: (
                         TextButton(onClick = { onPleco(w.text) }) { Text("Open in Pleco") }
                         TextButton(onClick = onClose) { Text("Close") }
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The labels of live mode. Each block is laid out by itself, so one that is read again
+ * can't resize or move the labels of another.
+ */
+@Composable
+fun LiveLabels(areas: List<LiveAreas.Area<ScreenText>>, style: Style) {
+    Box(Modifier.fillMaxSize()) {
+        areas.forEach { area ->
+            key(area.id) {
+                // Moving the finished layer is much quicker than laying the labels out again.
+                Box(Modifier.fillMaxSize().graphicsLayer { translationY = area.scrolled }) {
+                    if (style == Style.ENGLISH) EnglishLabels(area.value)
+                    else AnnotationOverlay(words = area.value.words, scale = 1f, offsetX = 0f, offsetY = 0f, degrees = 0f,
+                        selected = null, modifier = Modifier.fillMaxSize())
                 }
             }
         }
