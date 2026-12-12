@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-REPO=$(cd "$(dirname "$0")/../.." && pwd)
+REPO=$(cd ../.. && pwd)
 CACHE=$HOME/.gradle/caches/modules-2/files-2.1
 KC=$CACHE/org.jetbrains.kotlin/kotlin-compiler-embeddable/2.1.10/ee3e5c806617c52ce167bdf96933efef9593853e/kotlin-compiler-embeddable-2.1.10.jar
 SL=$CACHE/org.jetbrains.kotlin/kotlin-stdlib/2.1.10/d3028429e7151d7a7c1a0d63a4f60eac86a87b91/kotlin-stdlib-2.1.10.jar
