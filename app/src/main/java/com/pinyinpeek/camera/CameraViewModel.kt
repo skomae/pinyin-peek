@@ -39,6 +39,8 @@ import java.io.ByteArrayOutputStream
 
 data class AppState(
     val isPreview: Boolean = true,
+    /** False when the photo is a screen the floating button read, not a camera shot. */
+    val fromCamera: Boolean = true,
     val isProcessing: Boolean = false,
     val capturedBitmap: Bitmap? = null,
     val imageWidth: Int = 0,
@@ -298,6 +300,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _state.value = AppState()
     }
     fun toggleDict() { _showDict.value = !_showDict.value }
+
+    /**
+     * Shows [photo] as the frozen screen, so text can be boxed on it.
+     * Used for the screen the floating button read.
+     */
+    fun showPhoto(photo: Bitmap) {
+        scanJob?.cancel(); translateJob?.cancel()
+        _showDict.value = false
+        _state.value = AppState(isPreview = false, fromCamera = false, capturedBitmap = photo,
+            imageWidth = photo.width, imageHeight = photo.height)
+    }
 
     private fun imageProxyToBitmap(proxy: ImageProxy): Bitmap? {
         val rot = proxy.imageInfo.rotationDegrees
