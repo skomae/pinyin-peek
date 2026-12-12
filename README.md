@@ -2,7 +2,7 @@
 
 Point your camera at Chinese text and see the pinyin and English drawn right over the characters.
 
-- **OCR**: ML Kit Chinese text recognition, bundled in the APK
+- **OCR**: ML Kit Chinese text recognition, bundled in the APK; the floating button can use the phone's NPU instead (below)
 - **Word splitting**: HanLP, with the dictionary splitting anything it doesn't know
 - **Pinyin**: ICU Han-Latin transliterator with tone marks
 - **Word meanings**: CC-CEDICT (125K entries), bundled in the APK
@@ -89,6 +89,22 @@ find models/mlkit-translate/en_zh -type f | wc -l    # 35 files, ~43 MB
 That is all: the next `./gradlew assembleDebug` packages it and
 `verifyTranslatePack<variant>` fails the build if the APK ends up without it. `git status`
 stays clean either way.
+
+## Reading on the NPU (build notes)
+
+On a Snapdragon 8 Elite Gen 5 (SM8850) the OCR button's card offers **Prefer the NPU**, off by
+default. The floating button then reads the screen with PP-OCRv5 mobile on the NPU, and with the
+engine chosen above it whenever the NPU can't: while it gets ready (about 45 s the first time,
+under a second after that), when its files are damaged, or after the app has closed twice during
+NPU work. The camera and photos stay on ML Kit, which can follow tilted and vertical text.
+
+The models (23 MB) never go into git. `scripts/npu-models/make.sh` fetches and converts them into
+`models/npu/ppocr/`; without them the build works and doesn't offer the switch. With them and the
+NPU libraries the APK grows by about 65 MB.
+
+Measured on an Oppo Find N6 on seven made-up pages, medians of 10: 60-110 ms a page against
+118-225 ms for ML Kit (1.6-2.5 times as fast), 99.7% of characters found against 96.3%, and
+characters placed about 2.7 times closer to where they are.
 
 ## Build and install
 
