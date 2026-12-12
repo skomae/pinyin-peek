@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageFormat
 import android.graphics.Matrix
+import android.graphics.Rect
+import android.graphics.RectF
 import android.util.Log
 import androidx.camera.core.ImageProxy
 import androidx.lifecycle.AndroidViewModel
@@ -12,13 +14,19 @@ import androidx.lifecycle.viewModelScope
 import com.pinyinpeek.dictionary.Word
 import com.pinyinpeek.dictionary.WordDatabase
 import com.pinyinpeek.ocr.OcrEngine
+import com.pinyinpeek.ocr.OcrResult
+import com.pinyinpeek.ocr.rankReadings
+import com.pinyinpeek.ocr.recognizeArea
+import com.pinyinpeek.ocr.recognizeManyWays
 import com.pinyinpeek.pinyin.PinyinConverter
-import com.pinyinpeek.translation.DictionaryEngine
-import com.pinyinpeek.translation.EngineSettings
-import com.pinyinpeek.translation.GoogleMtEngine
-import com.pinyinpeek.translation.HanlpEngine
-import com.pinyinpeek.translation.TranslationEngine
-import com.pinyinpeek.translation.TranslationEngineType
+import com.pinyinpeek.pleco.PlecoIntegration
+import com.pinyinpeek.translation.AnnotatedWord
+import com.pinyinpeek.translation.Models
+import com.pinyinpeek.translation.WordAnnotator
+import com.pinyinpeek.PinyinPeekApp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import com.pinyinpeek.ocr.OcrLine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,132 +42,185 @@ data class AppState(
     val imageWidth: Int = 0,
     val imageHeight: Int = 0,
     val hasSelection: Boolean = false,
-    val selLeft: Float = 0f, val selTop: Float = 0f,
-    val selRight: Float = 0f, val selBottom: Float = 0f,
+    /** Selected area, in photo pixels after turning the photo by [selAngle] degrees. */
+    val selection: Rect = Rect(),
+    val selAngle: Float = 0f,
     val recognizedText: String = "",
-    val charPinyins: List<PinyinConverter.PinyinChar> = emptyList(),
+    /** Words with per-character pinyin, boxes in the same turned pixels as [selection]. */
+    val words: List<AnnotatedWord> = emptyList(),
     val translation: String = "",
     val saved: Boolean = false,
-    val engineType: TranslationEngineType = TranslationEngineType.GOOGLE_MT,
-    val engineError: String? = null,
+    val isTranslating: Boolean = false,
+    /** Every distinct reading of the selection, most believable first. Empty until compared. */
+    val readings: List<OcrResult> = emptyList(),
+    val readingIndex: Int = 0,
 )
+
+/** A screen the user can return to from the camera. */
+data class LastView(val state: AppState, val showDict: Boolean, val thumbnail: Bitmap?)
 
 class CameraViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = WordDatabase.get(application)
-    private val settings = EngineSettings(application)
+    private val annotator by lazy { WordAnnotator(getApplication<PinyinPeekApp>().dictionary) }
 
-    private val engines: Map<TranslationEngineType, TranslationEngine> by lazy {
-        val dict = DictionaryEngine(application)
-        mapOf(
-            TranslationEngineType.DICTIONARY to dict,
-            TranslationEngineType.GOOGLE_MT to GoogleMtEngine(),
-            TranslationEngineType.HANLP to HanlpEngine(dict),
-        )
-    }
-
-    private val _state = MutableStateFlow(AppState(engineType = settings.engineType))
+    private val _state = MutableStateFlow(AppState())
     val state = _state.asStateFlow()
+
+    private val lastViewFlow = getApplication<PinyinPeekApp>().lastView
+    val lastView = lastViewFlow.asStateFlow()
 
     private val _showDict = MutableStateFlow(false)
     val showDict = _showDict.asStateFlow()
 
-    private fun currentEngine(): TranslationEngine = engines[_state.value.engineType]!!
+    private suspend fun annotate(lines: List<OcrLine>, dx: Float, dy: Float) =
+        withContext(Dispatchers.Default) { annotator.annotate(lines, dx, dy) }
 
-    fun setEngine(type: TranslationEngineType) {
-        settings.engineType = type
-        _state.value = _state.value.copy(engineType = type)
-        Log.d("PinyinPeek", "engine switched to " + type.id)
-        // Re-translate the current selection with the new engine, if any.
-        val text = _state.value.recognizedText
-        if (text.isNotEmpty()) translate(text)
-    }
-
-    /** Runs the current engine on [text] and writes the result into state. */
     private var translateJob: Job? = null
+    private var scanJob: Job? = null
+
+    /** Fills in the sentence translation, waiting for the model to download if it must. */
     private fun translate(text: String) {
         translateJob?.cancel()
+        _state.value = _state.value.copy(translation = "", isTranslating = true)
         translateJob = viewModelScope.launch {
-            val engine = _state.value.engineType
+            val t0 = android.os.SystemClock.elapsedRealtime()
             val translation = try {
-                currentEngine().translate(text)
+                Models.translate(text)
             } catch (e: Exception) {
-                Log.w("PinyinPeek", "engine " + engine.id + " failed: " + e.message)
+                if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                Log.w("PinyinPeek", "translation failed: " + e.message)
                 ""
             }
-            _state.value = _state.value.copy(translation = translation)
+            Log.d("PinyinPeek", "translated ${text.length} chars in ${android.os.SystemClock.elapsedRealtime() - t0}ms")
+            _state.value = _state.value.copy(translation = translation, isTranslating = false)
         }
     }
 
-    fun captureFrame(imageProxy: ImageProxy) {
+    fun captureFrame(imageProxy: ImageProxy, onFailure: () -> Unit) {
         viewModelScope.launch {
+            val t0 = android.os.SystemClock.elapsedRealtime()
             val bitmap = withContext(Dispatchers.Default) { imageProxyToBitmap(imageProxy) }
-            if (bitmap == null) return@launch
+            Log.d("PinyinPeek", "shutter: decode+rotate ${android.os.SystemClock.elapsedRealtime() - t0}ms")
+            if (bitmap == null) { onFailure(); return@launch }
             _state.value = _state.value.copy(isPreview = false, capturedBitmap = bitmap,
                 imageWidth = bitmap.width, imageHeight = bitmap.height)
         }
     }
 
-    fun onSelection(vl: Float, vt: Float, vr: Float, vb: Float, vw: Int, vh: Int) {
+    /**
+     * Reads the text in [area], which is in the photo's pixels after turning the photo
+     * [degrees] clockwise about its top-left corner.
+     *
+     * Shows a first reading at once, then looks again in several filtered ways and swaps
+     * in a more believable reading if there is one.
+     */
+    fun onSelection(area: RectF, degrees: Float) {
         val s = _state.value; val bmp = s.capturedBitmap ?: return
-        val scale = minOf(vw.toFloat() / s.imageWidth, vh.toFloat() / s.imageHeight)
-        val ox = (vw - s.imageWidth * scale) / 2f; val oy = (vh - s.imageHeight * scale) / 2f
-        val il = ((vl - ox) / scale).coerceIn(0f, s.imageWidth.toFloat())
-        val it = ((vt - oy) / scale).coerceIn(0f, s.imageHeight.toFloat())
-        val ir = ((vr - ox) / scale).coerceIn(0f, s.imageWidth.toFloat())
-        val ib = ((vb - oy) / scale).coerceIn(0f, s.imageHeight.toFloat())
-        _state.value = s.copy(hasSelection = true, selLeft = il, selTop = it, selRight = ir, selBottom = ib, isProcessing = true)
+        val bounds = RectF(0f, 0f, bmp.width.toFloat(), bmp.height.toFloat())
+        Matrix().apply { postRotate(degrees) }.mapRect(bounds)
+        if (!bounds.intersect(area)) return
+        val rect = Rect(bounds.left.toInt(), bounds.top.toInt(),
+            bounds.right.toInt().coerceAtLeast(bounds.left.toInt() + 1), bounds.bottom.toInt().coerceAtLeast(bounds.top.toInt() + 1))
+        val selecting = s.copy(hasSelection = true, isProcessing = true, selection = rect, selAngle = degrees)
+        _state.value = selecting
 
-        viewModelScope.launch {
+        scanJob?.cancel()
+        scanJob = viewModelScope.launch {
             try {
-                val cropped = withContext(Dispatchers.Default) {
-                    Bitmap.createBitmap(bmp, il.toInt(), it.toInt(),
-                        (ir - il).toInt().coerceAtLeast(1), (ib - it).toInt().coerceAtLeast(1))
+                val t0 = android.os.SystemClock.elapsedRealtime()
+                val first = withContext(Dispatchers.Default) { OcrEngine.recognizeArea(bmp, rect, degrees) }
+                if (first.text.isNotBlank()) show(selecting, first)
+                val t1 = android.os.SystemClock.elapsedRealtime()
+                val readings = withContext(Dispatchers.Default) {
+                    val all = OcrEngine.recognizeManyWays(bmp, rect, degrees) + first
+                    rankReadings(all.filter { it.text.isNotBlank() }, annotator::wordShare)
                 }
-                val result = OcrEngine.recognize(cropped)
-                val text = result.text
-                if (text.isBlank()) {
-                    _state.value = s.copy(isProcessing = false, hasSelection = true,
-                        selLeft = il, selTop = it, selRight = ir, selBottom = ib)
-                    return@launch
+                Log.d("PinyinPeek", "read in ${t1 - t0}ms, then ${readings.size} readings in ${android.os.SystemClock.elapsedRealtime() - t1}ms, first was best=${readings.firstOrNull()?.text == first.text}")
+                when {
+                    readings.isEmpty() -> _state.value = selecting.copy(isProcessing = false)
+                    readings[0].text == first.text -> _state.value = _state.value.copy(readings = readings)
+                    else -> show(selecting.copy(readings = readings), readings[0])
                 }
-                val charPinyins = PinyinConverter.toPinyinChars(text)
-                val exists = db.wordDao().exists(text)
-                _state.value = s.copy(isProcessing = false, hasSelection = true,
-                    selLeft = il, selTop = it, selRight = ir, selBottom = ib,
-                    recognizedText = text, charPinyins = charPinyins,
-                    saved = exists)
-                // Translation fills in asynchronously; re-runs on engine switch.
-                translate(text)
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 Log.e("PinyinPeek", "onSelection failed: " + e.message)
-                _state.value = s.copy(isProcessing = false)
+                _state.value = _state.value.copy(isProcessing = false)
             }
         }
     }
 
+    /** Puts [reading] on screen and starts translating it. */
+    private suspend fun show(base: AppState, reading: OcrResult) {
+        val words = annotate(reading.lines, base.selection.left.toFloat(), base.selection.top.toFloat())
+        val saved = db.wordDao().exists(reading.text)
+        _state.value = base.copy(isProcessing = false, recognizedText = reading.text, words = words, saved = saved)
+        translate(reading.text)
+    }
+
+    /** For when the text was still misread: shows the next most believable reading. */
+    fun nextReading() {
+        val s = _state.value
+        if (s.readings.size < 2) return
+        val index = (s.readingIndex + 1) % s.readings.size
+        scanJob?.cancel()
+        scanJob = viewModelScope.launch { show(s.copy(readingIndex = index), s.readings[index]) }
+    }
+
+    /** Sets the current screen aside and shows the camera. Does nothing if already there. */
+    fun leaveForCamera(thumbnail: () -> Bitmap?) {
+        val s = _state.value
+        if (s.isPreview && !_showDict.value) return
+        // Stop unfinished work, which would otherwise overwrite the camera screen.
+        scanJob?.cancel(); translateJob?.cancel()
+        lastViewFlow.value = LastView(
+            s.copy(isProcessing = false, isTranslating = false, hasSelection = s.recognizedText.isNotEmpty()),
+            _showDict.value, thumbnail())
+        _state.value = AppState()
+        _showDict.value = false
+    }
+
+    fun returnToLastView() {
+        val last = lastViewFlow.value ?: return
+        lastViewFlow.value = null
+        _state.value = last.state
+        _showDict.value = last.showDict
+        if (last.state.recognizedText.isNotEmpty() && last.state.translation.isEmpty()) translate(last.state.recognizedText)
+    }
+
     fun reselect() {
+        scanJob?.cancel()
+        translateJob?.cancel()
         val s = _state.value
         _state.value = s.copy(hasSelection = false,
-            recognizedText = "", charPinyins = emptyList(), translation = "", saved = false)
+            recognizedText = "", words = emptyList(), translation = "", isTranslating = false, saved = false, readings = emptyList(), readingIndex = 0)
     }
 
     fun saveWord() {
         val s = _state.value; if (s.recognizedText.isBlank() || s.saved) return
         viewModelScope.launch {
-            val fp = s.charPinyins.joinToString(" ") { it.pinyin }
+            val fp = s.words.map { it.pinyin }.filter { it.isNotEmpty() }.joinToString(" ")
+            val english = s.translation.ifBlank {
+                s.words.filter { it.gloss.isNotEmpty() }.joinToString(" · ") { it.text + ": " + it.gloss }
+            }
             db.wordDao().insert(Word(chinese = s.recognizedText, pinyin = fp,
-                pinyinPlain = PinyinConverter.stripTones(fp), english = s.translation))
-            _state.value = s.copy(saved = true)
+                pinyinPlain = PinyinConverter.stripTones(fp), english = english))
+            if (_state.value.recognizedText == s.recognizedText) _state.value = _state.value.copy(saved = true)
         }
     }
 
-    fun openInPleco() { _state.value.recognizedText.ifBlank { return }.also { com.pinyinpeek.pleco.PlecoIntegration.lookUp(getApplication(), it) } }
-    fun retake() { _state.value = AppState(engineType = _state.value.engineType) }
+    /** Looks up [word], or the whole passage when no word is selected. */
+    fun openInPleco(word: String?) {
+        val text = word ?: _state.value.recognizedText.ifBlank { return }
+        PlecoIntegration.lookUp(getApplication(), text)
+    }
+
+    fun retake() { scanJob?.cancel(); translateJob?.cancel(); _state.value = AppState() }
     fun toggleDict() { _showDict.value = !_showDict.value }
 
     private fun imageProxyToBitmap(proxy: ImageProxy): Bitmap? {
         val rot = proxy.imageInfo.rotationDegrees
+        val crop = android.graphics.Rect(proxy.cropRect)
         return try {
             val raw = if (proxy.format == ImageFormat.JPEG) {
                 val buf = proxy.planes[0].buffer; val bytes = ByteArray(buf.remaining()).also { buf.get(it) }; proxy.close()
@@ -181,15 +242,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 yuv.compressToJpeg(android.graphics.Rect(0, 0, proxy.width, proxy.height), 90, out)
                 BitmapFactory.decodeByteArray(out.toByteArray(), 0, out.size())
             } ?: return null
-            if (rot == 0) raw else {
-                val m = Matrix().apply { postRotate(rot.toFloat()) }
-                Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true).also { raw.recycle() }
-            }
+            // Crop to what the preview showed, and rotate, in a single pass. Right-angle
+            // turns map pixels exactly, so filtering would only cost time.
+            if (!crop.intersect(0, 0, raw.width, raw.height)) crop.set(0, 0, raw.width, raw.height)
+            val m = Matrix().apply { postRotate(rot.toFloat()) }
+            Bitmap.createBitmap(raw, crop.left, crop.top, crop.width(), crop.height(), m, false)
+                .also { if (it !== raw) raw.recycle() }
         } catch (e: Exception) { try { proxy.close() } catch (_: Exception) {}; null }
-    }
-
-    override fun onCleared() {
-        super.onCleared()
-        engines.values.forEach { it.close() }
     }
 }
