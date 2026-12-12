@@ -116,15 +116,45 @@ fun CameraScreen(
         onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
-    if (state.isPreview) {
-        PreviewMode(cameraVm)
-    } else {
-        FrozenMode(state, cameraVm)
+    val activity = LocalContext.current.findActivity()
+    var showEngineSettings by remember {
+        // `am start ... --ez show_ocr_settings true` opens this straight away, for testing.
+        mutableStateOf(activity?.intent?.getBooleanExtra("show_ocr_settings", false) == true)
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        if (state.isPreview) {
+            PreviewMode(cameraVm)
+        } else {
+            FrozenMode(state, cameraVm)
+        }
+        // The engine choice: explicit, remembered, and never switched on the user's behalf.
+        if (!showEngineSettings) {
+            FilledTonalButton(
+                onClick = { showEngineSettings = true },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                // Bottom left: clear of the shutter, the lens picker and the edge panels.
+                modifier = Modifier.align(Alignment.BottomStart).navigationBarsPadding()
+                    .padding(start = 16.dp, bottom = 16.dp).heightIn(min = 40.dp),
+            ) {
+                Text("OCR", fontSize = 12.sp, color = Color.White)
+            }
+        }
+        if (showEngineSettings) OcrEngineSettings(onClose = { showEngineSettings = false })
     }
 }
 
 // ---------- preview ----------
 
+/** The Activity behind a Compose context, which may be wrapped. */
+private fun Context.findActivity(): Activity? {
+    var c: Context? = this
+    while (c is android.content.ContextWrapper) {
+        if (c is Activity) return c
+        c = c.baseContext
+    }
+    return c as? Activity
+}
 @androidx.annotation.OptIn(ExperimentalZeroShutterLag::class)
 @Composable
 private fun PreviewMode(cameraVm: CameraViewModel) {

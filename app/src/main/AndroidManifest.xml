@@ -14,6 +14,21 @@
     <!-- Lets the app see that Pleco is installed. -->
     <queries>
         <package android:name="com.pleco.chinesesystem" />
+
+        <!-- ColorOS OCR. The app asks these packages whether they offer OCR; on phones
+             without them the answers are just "not installed". -->
+        <package android:name="com.coloros.ocrservice" />
+        <package android:name="com.oplus.aiunit" />
+        <package android:name="com.coloros.ocrscanner" />
+        <intent>
+            <action android:name="coloros.intent.action.OCR_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="oplus.intent.action.OCR_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="oplus.intent.action.AIUNIT_OCR_SERVICE" />
+        </intent>
     </queries>
 
     <application
