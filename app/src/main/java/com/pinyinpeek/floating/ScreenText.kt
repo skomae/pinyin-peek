@@ -92,7 +92,7 @@ suspend fun ScreenText.inEnglish(): ScreenText {
     if (out.isNotEmpty() && translated == 0 && EnglishAvailability.canAsk()) EnglishAvailability.noteFailure()
     else if (translated > 0) EnglishAvailability.noteSuccess()
     Log.d("PinyinPeek", "floating: english $translated/${out.size} blocks, $glossed glossed, $pinyin pinyin" +
-        (EnglishAvailability.reason()?.let { " ($it)" } ?: ""))
+        " (${EnglishAvailability.line()})")
     return copy(blocks = out)
 }
 

@@ -74,13 +74,15 @@ class FloatingService : Service() {
     private var style by mutableStateOf(Style.PINYIN)
     /** Why the English labels are glosses or pinyin, said once in the menu. Null when English works. */
     private var notice by mutableStateOf<String?>(null)
+    /** True when [notice] reports a stand-in: the model is not answering. */
+    private var noticeWarn by mutableStateOf(false)
     /** What stood in for the last read, so the menu can still say it after the labels are gone. */
     private var standingIn: String? = null
 
     private val menu: OverlayWindow by lazy {
         OverlayWindow(this) {
             val p = button?.layoutParams as? WindowManager.LayoutParams
-            FloatingMenu(style, notice, buttonX = (p?.x ?: 0).toFloat(), buttonY = (p?.y ?: 0).toFloat(), reading = capture != null,
+            FloatingMenu(style, notice, noticeWarn, buttonX = (p?.x ?: 0).toFloat(), buttonY = (p?.y ?: 0).toFloat(), reading = capture != null,
                 onStyle = { style = it; prefs.edit().putString("floating_style", it.name).apply(); onStylePicked() },
                 onSelect = { begin(Task.SELECT) }, onScreen = { begin(Task.SCREEN) }, onLive = { begin(Task.LIVE) },
                 onOpenApp = { closeMenu(); openApp(Intent.ACTION_MAIN) },
@@ -391,9 +393,14 @@ class FloatingService : Service() {
         scope.launch { Models.prepare(this@FloatingService) }
     }
 
-    /** The menu's one line: what is wrong with English, and what is standing in for it. */
+    /**
+     * The menu's one line: which translation source is live, and what is standing in for
+     * it when a block of the last read wasn't translated. Recomputed on every read, but
+     * only pushed to the menu when the words actually change.
+     */
     private fun refreshNotice(text: ScreenText? = labels) {
-        val cause = if (style == Style.ENGLISH) EnglishAvailability.reason() else null
+        if (style != Style.ENGLISH) { notice = null; noticeWarn = false; return }
+        val line = EnglishAvailability.line()
         val blocks = text?.blocks.orEmpty()
         if (blocks.isNotEmpty()) {
             val glossed = blocks.count { it.english.isEmpty() && it.fallback.isNotEmpty() && !it.pinyinOnly }
@@ -405,22 +412,27 @@ class FloatingService : Service() {
                 else -> "showing dictionary glosses and pinyin"
             }
         }
-        if (cause == null) standingIn = null
+        // A line that already says nothing is standing in ("No model — showing dictionary
+        // glosses") doesn't need the suffix again; a stale one from an older read must not
+        // contradict a model that answers now.
+        val working = EnglishAvailability.canAsk()
+        if (working && blocks.isEmpty()) standingIn = null
         val next = when {
-            cause == null -> null
-            standingIn == null -> cause
-            else -> "$cause — $standingIn"
+            standingIn == null -> line
+            line.contains("showing") -> line
+            else -> "$line — $standingIn"
         }
-        // Only when it changes: this runs on every live read.
-        if (next != notice) {
-            Log.d("PinyinPeek", "floating: menu says \"${next ?: "nothing"}\"")
+        val warn = !working
+        if (next != notice || warn != noticeWarn) {
+            Log.d("PinyinPeek", "floating: menu says \"$next\"")
             notice = next
+            noticeWarn = warn
         }
     }
 
     /** Picking English again asks the model again, so a recovered network is noticed at once. */
     private fun onStylePicked() {
-        if (style == Style.ENGLISH) { refreshNotice(); probeEnglish() } else notice = null
+        if (style == Style.ENGLISH) { refreshNotice(); probeEnglish() } else { notice = null; noticeWarn = false }
     }
 
     private fun openApp(action: String) {
