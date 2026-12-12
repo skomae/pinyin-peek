@@ -15,6 +15,7 @@ import com.pinyinpeek.dictionary.Word
 import com.pinyinpeek.dictionary.WordDatabase
 import com.pinyinpeek.ocr.OcrEngine
 import com.pinyinpeek.ocr.OcrResult
+import com.pinyinpeek.ocr.INTERIM_MIN_CONFIDENCE
 import com.pinyinpeek.ocr.rankReadings
 import com.pinyinpeek.ocr.recognizeArea
 import com.pinyinpeek.ocr.recognizeManyWays
@@ -22,6 +23,7 @@ import com.pinyinpeek.pinyin.PinyinConverter
 import com.pinyinpeek.pleco.PlecoIntegration
 import com.pinyinpeek.translation.AnnotatedWord
 import com.pinyinpeek.translation.Models
+import com.pinyinpeek.translation.TranslationMemory
 import com.pinyinpeek.translation.WordAnnotator
 import com.pinyinpeek.PinyinPeekApp
 import kotlinx.coroutines.CancellationException
@@ -73,16 +75,46 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _showDict = MutableStateFlow(false)
     val showDict = _showDict.asStateFlow()
 
-    private suspend fun annotate(lines: List<OcrLine>, dx: Float, dy: Float) =
-        withContext(Dispatchers.Default) { annotator.annotate(lines, dx, dy) }
-
     private var translateJob: Job? = null
     private var scanJob: Job? = null
 
-    /** Fills in the sentence translation, waiting for the model to download if it must. */
+    /** Holds the labels on the page between readings, so they neither drift nor blink. */
+    private val stabilizer = AnnotationStabilizer()
+
+    /**
+     * What this selection is and which way it runs, decided once. Without it a look
+     * that reads differently could swap the pinyin direction or the translation
+     * engine mid-selection, and the overlay would lay itself out again between two
+     * looks at the same page.
+     */
+    private val sourcePin = SourcePin()
+
+    /** Translations already made, so re-reading a line costs nothing and never blanks the bar. */
+    private val translations = TranslationMemory()
+
+    private suspend fun annotate(lines: List<OcrLine>, dx: Float, dy: Float) =
+        withContext(Dispatchers.Default) { annotator.annotate(lines, dx, dy, sourcePin.vertical) }
+
+    /**
+     * Fills in the sentence translation, waiting for the model to download if it must.
+     * The previous translation stays on screen meanwhile: emptying and refilling the
+     * bar between readings is itself a jump.
+     */
     private fun translate(text: String) {
         translateJob?.cancel()
-        _state.value = _state.value.copy(translation = "", isTranslating = true)
+        // A line read again comes back from memory in the same frame, which is the
+        // whole point of the cache: no blank bar, no second wait.
+        translations.get(text)?.let { remembered ->
+            _state.value = _state.value.copy(translation = remembered, isTranslating = false)
+            return
+        }
+        // Pinned once per selection: text that is not Chinese is not run through a
+        // Chinese→English engine, and that choice cannot flip halfway through.
+        if (!sourcePin.translates) {
+            _state.value = _state.value.copy(translation = text, isTranslating = false)
+            return
+        }
+        _state.value = _state.value.copy(isTranslating = true)
         translateJob = viewModelScope.launch {
             val t0 = android.os.SystemClock.elapsedRealtime()
             val translation = try {
@@ -93,7 +125,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 ""
             }
             Log.d("PinyinPeek", "translated ${text.length} chars in ${android.os.SystemClock.elapsedRealtime() - t0}ms")
+            translations.put(text, translation)
             _state.value = _state.value.copy(translation = translation, isTranslating = false)
+        }
+    }
+
+    /** Pins the selection on its first reading; every later reading for it is a no-op. */
+    private fun pinFor(reading: OcrResult) {
+        if (reading.text.isBlank()) return
+        if (sourcePin.pin(reading.text, reading.lines.map { it.vertical })) {
+            Log.d("PinyinPeek", "pinned: ${sourcePin.script} vertical=${sourcePin.vertical} for ${reading.text.take(12)}")
         }
     }
 
@@ -122,15 +163,28 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (!bounds.intersect(area)) return
         val rect = Rect(bounds.left.toInt(), bounds.top.toInt(),
             bounds.right.toInt().coerceAtLeast(bounds.left.toInt() + 1), bounds.bottom.toInt().coerceAtLeast(bounds.top.toInt() + 1))
-        val selecting = s.copy(hasSelection = true, isProcessing = true, selection = rect, selAngle = degrees)
+        // A new area means new labels: nothing from the last one may be matched onto it.
+        stabilizer.clear()
+        // ... and a new area gets its own pinned language and direction, once.
+        sourcePin.clear()
+        translateJob?.cancel()
+        val selecting = s.copy(hasSelection = true, isProcessing = true, selection = rect, selAngle = degrees,
+            recognizedText = "", words = emptyList(), translation = "", isTranslating = false,
+            saved = false, readings = emptyList(), readingIndex = 0)
         _state.value = selecting
 
         scanJob?.cancel()
         scanJob = viewModelScope.launch {
             try {
                 val t0 = android.os.SystemClock.elapsedRealtime()
-                val first = withContext(Dispatchers.Default) { OcrEngine.recognizeArea(bmp, rect, degrees) }
-                if (first.text.isNotBlank()) show(selecting, first)
+                // The look the user waits for is read with a confidence floor: a block
+                // that barely cleared the detector here is what blinks on the next pass.
+                val first = withContext(Dispatchers.Default) {
+                    OcrEngine.recognizeArea(bmp, rect, degrees, INTERIM_MIN_CONFIDENCE)
+                }
+                // Pinned before anything is drawn from it, and only once per selection.
+                pinFor(first)
+                if (first.text.isNotBlank()) show(first)
                 val t1 = android.os.SystemClock.elapsedRealtime()
                 val readings = withContext(Dispatchers.Default) {
                     val all = OcrEngine.recognizeManyWays(bmp, rect, degrees) + first
@@ -138,9 +192,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 Log.d("PinyinPeek", "read in ${t1 - t0}ms, then ${readings.size} readings in ${android.os.SystemClock.elapsedRealtime() - t1}ms, first was best=${readings.firstOrNull()?.text == first.text}")
                 when {
-                    readings.isEmpty() -> _state.value = selecting.copy(isProcessing = false)
+                    // Nothing readable came back: whatever is on screen stays there.
+                    readings.isEmpty() -> _state.value = _state.value.copy(isProcessing = false)
                     readings[0].text == first.text -> _state.value = _state.value.copy(readings = readings)
-                    else -> show(selecting.copy(readings = readings), readings[0])
+                    else -> show(readings[0], readings = readings, final = true)
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -150,12 +205,29 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /** Puts [reading] on screen and starts translating it. */
-    private suspend fun show(base: AppState, reading: OcrResult) {
-        val words = annotate(reading.lines, base.selection.left.toFloat(), base.selection.top.toFloat())
+    /**
+     * Puts [reading] on screen and starts translating it.
+     *
+     * The boxes go through [stabilizer], so a reading of an area already on screen
+     * only moves what really differs, and words the reading agrees with keep the
+     * positions they already had.
+     */
+    private suspend fun show(reading: OcrResult, readings: List<OcrResult>? = null, final: Boolean = false) {
+        val s = _state.value
+        // Never annotate before the selection is pinned: the first reading decides the
+        // direction every label on this selection is laid out in.
+        pinFor(reading)
+        val words = stabilizer.accept(
+            annotate(reading.lines, s.selection.left.toFloat(), s.selection.top.toFloat()),
+            final = final,
+        )
         val saved = db.wordDao().exists(reading.text)
-        _state.value = base.copy(isProcessing = false, recognizedText = reading.text, words = words, saved = saved)
-        translate(reading.text)
+        val newText = s.recognizedText != reading.text
+        _state.value = s.copy(isProcessing = false, recognizedText = reading.text, words = words,
+            saved = saved, readings = readings ?: s.readings)
+        // Only translate text that is new; saying the same thing again would only
+        // flicker the bottom bar.
+        if (newText || (!s.isTranslating && s.translation.isEmpty())) translate(reading.text)
     }
 
     /** For when the text was still misread: shows the next most believable reading. */
@@ -164,7 +236,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (s.readings.size < 2) return
         val index = (s.readingIndex + 1) % s.readings.size
         scanJob?.cancel()
-        scanJob = viewModelScope.launch { show(s.copy(readingIndex = index), s.readings[index]) }
+        scanJob = viewModelScope.launch {
+            _state.value = _state.value.copy(readingIndex = index)
+            show(s.readings[index], final = true)
+        }
     }
 
     /** Sets the current screen aside and shows the camera. Does nothing if already there. */
@@ -173,6 +248,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (s.isPreview && !_showDict.value) return
         // Stop unfinished work, which would otherwise overwrite the camera screen.
         scanJob?.cancel(); translateJob?.cancel()
+        stabilizer.clear()
         lastViewFlow.value = LastView(
             s.copy(isProcessing = false, isTranslating = false, hasSelection = s.recognizedText.isNotEmpty()),
             _showDict.value, thumbnail())
@@ -191,6 +267,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun reselect() {
         scanJob?.cancel()
         translateJob?.cancel()
+        stabilizer.clear()
+        sourcePin.clear()
         val s = _state.value
         _state.value = s.copy(hasSelection = false,
             recognizedText = "", words = emptyList(), translation = "", isTranslating = false, saved = false, readings = emptyList(), readingIndex = 0)
@@ -215,7 +293,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         PlecoIntegration.lookUp(getApplication(), text)
     }
 
-    fun retake() { scanJob?.cancel(); translateJob?.cancel(); _state.value = AppState() }
+    fun retake() {
+        scanJob?.cancel(); translateJob?.cancel(); stabilizer.clear(); sourcePin.clear()
+        _state.value = AppState()
+    }
     fun toggleDict() { _showDict.value = !_showDict.value }
 
     private fun imageProxyToBitmap(proxy: ImageProxy): Bitmap? {

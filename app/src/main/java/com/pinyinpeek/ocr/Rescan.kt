@@ -39,15 +39,27 @@ private const val MAX_SIDE = 3000f
  * too. Boxes come back relative to [area]'s corner.
  */
 
+/**
+ * How sure a block has to be to be drawn from an interim look.
+ *
+ * Most per-pass flicker is a box that cleared this in one look and not the next.
+ * The look the user first sees is filtered with it; the looks that decide the final
+ * reading are not, so nothing legitimate is lost.
+ */
+const val INTERIM_MIN_CONFIDENCE = 0.45f
+
 /** Reads [area] once, as it is. */
-suspend fun OcrEngine.recognizeArea(image: Bitmap, area: Rect, degrees: Float): OcrResult =
-    recognize(image, area, degrees, PLAIN)
+suspend fun OcrEngine.recognizeArea(
+    image: Bitmap, area: Rect, degrees: Float, minConfidence: Float = 0f,
+): OcrResult = recognize(image, area, degrees, PLAIN, minConfidence)
 
 /** Reads [area] once per look. */
 suspend fun OcrEngine.recognizeManyWays(image: Bitmap, area: Rect, degrees: Float): List<OcrResult> =
     LOOKS.map { recognize(image, area, degrees, it) }.filter { it.lines.isNotEmpty() }
 
-internal suspend fun OcrEngine.recognize(image: Bitmap, area: Rect, degrees: Float, look: Look): OcrResult {
+internal suspend fun OcrEngine.recognize(
+    image: Bitmap, area: Rect, degrees: Float, look: Look, minConfidence: Float = 0f,
+): OcrResult {
     val pad = look.pad * min(area.width(), area.height())
     val w = area.width() + 2 * pad; val h = area.height() + 2 * pad
     val scale = min(look.scale, MAX_SIDE / maxOf(w, h))
@@ -62,7 +74,7 @@ internal suspend fun OcrEngine.recognize(image: Bitmap, area: Rect, degrees: Flo
     Canvas(view).drawBitmap(image, draw, Paint(Paint.FILTER_BITMAP_FLAG))
     if (look.filter != Filter.NONE) applyFilter(view, look.filter)
 
-    val result = recognize(view)
+    val result = recognize(view, minConfidence)
     view.recycle()
     val back = Matrix().also { toLook.invert(it) }
     val lines = result.lines.mapNotNull { line ->

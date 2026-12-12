@@ -40,12 +40,20 @@ class WordAnnotator(private val dictionary: DictionaryEngine) {
     /**
      * Annotates every line. [dx]/[dy] shift OCR boxes (relative to a cropped
      * bitmap) back into full-image coordinates. Words never span lines.
+     *
+     * [vertical] is the direction pinned for the whole selection. When given it wins
+     * for every line, so a reading that lands mostly digits cannot turn a column of
+     * text into rows halfway through a selection.
      */
-    fun annotate(lines: List<OcrLine>, dx: Float = 0f, dy: Float = 0f): List<AnnotatedWord> =
+    fun annotate(
+        lines: List<OcrLine>, dx: Float = 0f, dy: Float = 0f, vertical: Boolean? = null,
+    ): List<AnnotatedWord> =
         lines.flatMap { line ->
-            // A one-character line has no direction of its own; follow the rest.
-            val vertical = line.vertical ?: (lines.count { it.vertical == true } > lines.count { it.vertical == false })
-            annotateLine(line, dx, dy, vertical)
+            // Without a pin, a one-character line follows the rest of the selection.
+            val runsDown = vertical
+                ?: line.vertical
+                ?: (lines.count { it.vertical == true } > lines.count { it.vertical == false })
+            annotateLine(line, dx, dy, runsDown)
         }
 
     private fun annotateLine(line: OcrLine, dx: Float, dy: Float, vertical: Boolean): List<AnnotatedWord> {

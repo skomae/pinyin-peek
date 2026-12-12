@@ -49,20 +49,36 @@ object OcrEngine {
     /** Loads the bundled model by recognising a blank image. */
     suspend fun warmUp() { recognize(Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)) }
 
-    /** Recognises Chinese text in [bitmap], with per-character boxes. */
-    suspend fun recognize(bitmap: Bitmap): OcrResult = suspendCancellableCoroutine { cont ->
+    /**
+     * Recognises Chinese text in [bitmap], with per-character boxes.
+     *
+     * [minConfidence] drops blocks the recogniser was not sure of. It is meant for
+     * the quick looks taken while the user waits, not for the reading the app
+     * settles on: a box that barely cleared the detector in one look and not the
+     * next is what makes labels blink, but it may well be real text.
+     */
+    suspend fun recognize(bitmap: Bitmap, minConfidence: Float = 0f): OcrResult = suspendCancellableCoroutine { cont ->
         val image = InputImage.fromBitmap(bitmap, 0)
         recognizer.process(image)
             .addOnSuccessListener { visionText ->
                 val found = visionText.textBlocks.flatMap { it.lines }
-                val lines = found.mapNotNull(::toLine)
-                val confidence = if (found.isEmpty()) 0f else found.map { it.confidence }.average().toFloat()
+                val kept = if (minConfidence <= 0f) found else found.filter { it.sureEnough(minConfidence) }
+                val lines = kept.mapNotNull(::toLine)
+                val confidence = if (kept.isEmpty()) 0f else kept.map { it.confidence }.average().toFloat()
                 cont.resume(OcrResult(inReadingOrder(lines), confidence))
             }
             .addOnFailureListener {
                 cont.resume(OcrResult.EMPTY)
             }
     }
+
+    /**
+     * Whether this line is sure enough to be shown. A line the recogniser gives no
+     * confidence for (0, or anything negative) is always kept: Chinese recognition
+     * does not always report one, and dropping on a missing value would empty the
+     * screen.
+     */
+    private fun Text.Line.sureEnough(floor: Float): Boolean = confidence <= 0f || confidence >= floor
 
     /** Vertical text reads in columns from right to left; ML Kit returns them left to right. */
     private fun inReadingOrder(lines: List<OcrLine>): List<OcrLine> {
