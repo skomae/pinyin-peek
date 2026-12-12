@@ -2,11 +2,16 @@ package com.pinyinpeek.camera
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.RectF
+import android.net.Uri
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.ExperimentalZeroShutterLag
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -37,6 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.LibraryBooks
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Save
@@ -70,6 +76,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pinyinpeek.dictionary.DictionaryScreen
 import com.pinyinpeek.dictionary.DictionaryViewModel
+import com.pinyinpeek.floating.FloatingService
 import com.pinyinpeek.translation.AnnotatedWord
 import com.pinyinpeek.translation.Models
 import androidx.compose.ui.text.style.TextOverflow
@@ -228,6 +235,7 @@ private fun PreviewMode(cameraVm: CameraViewModel) {
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 120.dp))
         }
         DictionaryButton(cameraVm, Modifier.align(Alignment.TopEnd))
+        if (!isCapturing) FloatingButtonSwitch(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 72.dp, end = 16.dp))
         val last by cameraVm.lastView.collectAsStateWithLifecycle()
         if (!isCapturing) last?.let {
             GoBackThumbnail(it, onClick = { cameraVm.returnToLastView() }, modifier = Modifier.align(Alignment.TopStart))
@@ -240,6 +248,42 @@ private fun DictionaryButton(cameraVm: CameraViewModel, modifier: Modifier) {
     FilledTonalButton(onClick = { cameraVm.toggleDict() }, modifier = modifier.statusBarsPadding().padding(16.dp)) {
         Icon(Icons.AutoMirrored.Filled.LibraryBooks, "Saved words", tint = Color.White)
     }
+}
+
+/** Turns the floating button on or off, explaining what it does first. */
+@Composable
+private fun FloatingButtonSwitch(modifier: Modifier) {
+    val context = LocalContext.current
+    var on by remember { mutableStateOf(FloatingService.isOn(context)) }
+    var asking by remember { mutableStateOf(false) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        // Android reports no result here, so look at whether it is allowed now.
+        if (Settings.canDrawOverlays(context)) { FloatingService.turnOn(context); on = true }
+    }
+    FilledTonalButton(onClick = { asking = true }, modifier = modifier) {
+        Icon(Icons.Default.Layers, "Floating button", tint = if (on) GLOW else Color.White)
+    }
+    if (!asking) return
+    AlertDialog(
+        onDismissRequest = { asking = false },
+        title = { Text(if (on) "Floating button is on" else "Read Chinese in other apps") },
+        text = {
+            Text(if (on) "Leave Pinyin Peek and tap the button at the edge of the screen."
+                else "A small button floats over other apps. Tap it to read part of the screen, all of it, or to keep labels on as you go. " +
+                    "It needs your OK to show over other apps, and Android asks again before it reads the screen. Nothing it sees is saved or leaves the phone.")
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                asking = false
+                when {
+                    on -> { FloatingService.turnOff(context); on = false }
+                    Settings.canDrawOverlays(context) -> { FloatingService.turnOn(context); on = true }
+                    else -> permission.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + context.packageName)))
+                }
+            }) { Text(if (on) "Turn off" else "Turn on") }
+        },
+        dismissButton = { TextButton(onClick = { asking = false }) { Text(if (on) "Keep on" else "Not now") } },
+    )
 }
 
 /** A small picture of the screen the user left; tapping it goes back there. */
@@ -532,7 +576,7 @@ private fun FrozenMode(state: AppState, cameraVm: CameraViewModel) {
             Row(Modifier.align(Alignment.BottomCenter).padding(16.dp)) {
                 TextButton(onClick = { cameraVm.retake() }) {
                     Icon(Icons.Default.Replay, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp)); Text("Retake", color = Color.White)
+                    Spacer(Modifier.width(4.dp)); Text(if (state.fromCamera) "Retake" else "Camera", color = Color.White)
                 }
             }
         }
@@ -615,7 +659,7 @@ private fun ResultBar(state: AppState, selected: AnnotatedWord?, cameraVm: Camer
                     Text("Reselect", fontSize = 12.sp, color = Color(0xFFBBBBBB))
                 }
                 TextButton(onClick = { cameraVm.retake() }) {
-                    Text("Retake", fontSize = 12.sp, color = Color(0xFF888888))
+                    Text(if (state.fromCamera) "Retake" else "Camera", fontSize = 12.sp, color = Color(0xFF888888))
                 }
             }
         }
