@@ -34,6 +34,7 @@ import com.pinyinpeek.MainActivity
 import com.pinyinpeek.PinyinPeekApp
 import com.pinyinpeek.R
 import com.pinyinpeek.pleco.PlecoIntegration
+import com.pinyinpeek.translation.EnglishAvailability
 import com.pinyinpeek.translation.Models
 import com.pinyinpeek.translation.WordAnnotator
 import kotlinx.coroutines.CancellationException
@@ -71,12 +72,14 @@ class FloatingService : Service() {
     private var labels by mutableStateOf<ScreenText?>(null)
     private var labelsTouchable by mutableStateOf(false)
     private var style by mutableStateOf(Style.PINYIN)
+    /** Why the English labels are glosses or pinyin, said once in the menu. Null when English works. */
+    private var notice by mutableStateOf<String?>(null)
 
     private val menu: OverlayWindow by lazy {
         OverlayWindow(this) {
             val p = button?.layoutParams as? WindowManager.LayoutParams
-            FloatingMenu(style, buttonX = (p?.x ?: 0).toFloat(), buttonY = (p?.y ?: 0).toFloat(), reading = capture != null,
-                onStyle = { style = it; prefs.edit().putString("floating_style", it.name).apply() },
+            FloatingMenu(style, notice, buttonX = (p?.x ?: 0).toFloat(), buttonY = (p?.y ?: 0).toFloat(), reading = capture != null,
+                onStyle = { style = it; prefs.edit().putString("floating_style", it.name).apply(); onStylePicked() },
                 onSelect = { begin(Task.SELECT) }, onScreen = { begin(Task.SCREEN) }, onLive = { begin(Task.LIVE) },
                 onOpenApp = { closeMenu(); openApp(Intent.ACTION_MAIN) },
                 onStopReading = { closeMenu(); endCapture() },
@@ -236,7 +239,7 @@ class FloatingService : Service() {
     }
 
     private fun onButton() {
-        if (job != null || labels != null) stopTask() else menu.show(touchable = true)
+        if (job != null || labels != null) stopTask() else { refreshNotice(); probeEnglish(); menu.show(touchable = true) }
     }
 
     private fun closeMenu() = menu.hide()
@@ -280,8 +283,8 @@ class FloatingService : Service() {
     private fun run(task: Task, settleMs: Long) {
         stopTask()
         val capture = capture ?: return
-        if (task != Task.SELECT && style == Style.ENGLISH && Models.status.value != Models.Status.READY)
-            say("The translation model isn't downloaded yet, so there's no English for now")
+        // English with no engine says why in the menu, once, instead of a toast over the screen.
+        if (task != Task.SELECT && style == Style.ENGLISH) { refreshNotice(); probeEnglish() }
         job = scope.launch {
             try {
                 if (task == Task.LIVE) { delay(settleMs); live(capture) } else once(task, capture, settleMs)
@@ -327,6 +330,7 @@ class FloatingService : Service() {
         if (text.isEmpty) { say("No Chinese found on this screen"); return }
         labelsTouchable = true
         labels = text
+        refreshNotice(text)
         labelWindow.show(touchable = true)
         // Back on top of the labels, so it can still close them.
         removeButton(); addButton()
@@ -358,6 +362,7 @@ class FloatingService : Service() {
             if (capture.print()?.differsFrom(before) == true && ++restless < 3) continue
             restless = 0
             labels = text
+            refreshNotice(text)
             val shownAt = SystemClock.elapsedRealtime()
             delay(250)
             val shown = capture.print() ?: continue
@@ -370,6 +375,44 @@ class FloatingService : Service() {
     /** Roughly where the labels are: the text and one character around it. */
     private fun ScreenText.covered() =
         blocks.map { b -> RectF(b.box).apply { inset(-b.lineHeight * 2, -b.lineHeight) } }
+
+    // ---------- english ----------
+
+    /**
+     * One attempt at the model at a time, spaced by the cooldown: a network that doesn't
+     * reach Google costs a call a minute here, not one per line per read.
+     */
+    private fun probeEnglish() {
+        if (style != Style.ENGLISH || !EnglishAvailability.probeDue()) return
+        EnglishAvailability.noteAttempt()
+        Log.d("PinyinPeek", "floating: probing the translation model")
+        scope.launch { Models.prepare(this@FloatingService) }
+    }
+
+    /** The menu's one line: what is wrong with English, and what is standing in for it. */
+    private fun refreshNotice(text: ScreenText? = labels) {
+        val cause = if (style == Style.ENGLISH) EnglishAvailability.reason() else null
+        val blocks = text?.blocks.orEmpty()
+        val glossed = blocks.count { it.english.isEmpty() && it.fallback.isNotEmpty() && !it.pinyinOnly }
+        val pinyin = blocks.count { it.english.isEmpty() && it.pinyinOnly }
+        val standingIn = when {
+            cause == null -> null
+            blocks.isEmpty() -> null
+            pinyin == 0 -> "showing dictionary glosses"
+            glossed == 0 -> "showing pinyin"
+            else -> "showing dictionary glosses and pinyin"
+        }
+        notice = when {
+            cause == null -> null
+            standingIn == null -> cause
+            else -> "$cause — $standingIn"
+        }
+    }
+
+    /** Picking English again asks the model again, so a recovered network is noticed at once. */
+    private fun onStylePicked() {
+        if (style == Style.ENGLISH) { refreshNotice(); probeEnglish() } else notice = null
+    }
 
     private fun openApp(action: String) {
         startActivity(Intent(this, MainActivity::class.java).setAction(action)
