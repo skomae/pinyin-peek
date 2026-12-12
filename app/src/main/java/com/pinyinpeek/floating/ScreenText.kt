@@ -36,9 +36,16 @@ private fun Char.isHan() = Character.UnicodeScript.of(code) == Character.Unicode
 
 private val OcrLine.box get() = RectF(chars.first().box).also { b -> chars.forEach { b.union(it.box) } }
 
+/** Characters that a thumbs-up, a speech bubble and other icons get read as. */
+private const val LOOK_LIKE_ICONS = "凸凹日曰白口回囗田目甲由自企"
+private val ICON_AND_COUNT = Regex("[$LOOK_LIKE_ICONS][\\s\\d.,]*\\d[\\d.,]*\\s*[kKwWmM万]?\\+?")
+
+/** Whether a line has Chinese to read, and not just an icon with a number beside it. */
+private fun OcrLine.isChinese() = text.any { it.isHan() } && !ICON_AND_COUNT.matches(text.trim())
+
 /** Reads every line that has Chinese in it. One look only: speed matters more here. */
 suspend fun readScreen(screen: Bitmap, annotator: WordAnnotator): ScreenText {
-    val lines = OcrEngine.recognize(screen).lines.filter { l -> l.text.any { it.isHan() } }
+    val lines = OcrEngine.recognize(screen).lines.filter { it.isChinese() }
     val words = annotator.annotate(lines).filter { w -> w.text.any { it.isHan() } }
     return ScreenText(words, groupLines(lines))
 }
@@ -48,7 +55,7 @@ suspend fun readScreen(screen: Bitmap, annotator: WordAnnotator): ScreenText {
  * that [wants] accepts. Every block comes back on its own, with the words in it.
  */
 suspend fun readPart(part: Bitmap, top: Float, annotator: WordAnnotator, wants: (RectF) -> Boolean): List<ScreenText> {
-    val lines = OcrEngine.recognize(part).lines.filter { l -> l.text.any { it.isHan() } }
+    val lines = OcrEngine.recognize(part).lines.filter { it.isChinese() }
         .map { l -> if (top == 0f) l else OcrLine(l.chars.map { c -> c.copy(box = RectF(c.box).apply { offset(0f, top) }) }) }
         .filter { wants(it.box) }
     val words = annotator.annotate(lines).filter { w -> w.text.any { it.isHan() } }

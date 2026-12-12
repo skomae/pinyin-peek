@@ -73,13 +73,15 @@ class LiveAreas<T>(
         /** Blocks whose labels are staying: text in them isn't ours to replace. */
         private val taken: List<RectF>,
         internal val at: Long,
+        /** Our button, which isn't to be read either. */
+        private val own: List<RectF> = emptyList(),
     ) {
         internal var luma: Luma? = null
         internal var picture: Picture? = null
 
         /** Whether a line at [line], in screen pixels, belongs to this read. */
-        fun wants(line: RectF) = page ||
-            (taken.none { it.contains(line.centerX(), line.centerY()) } && rects.any { Zones.intersects(it, line) })
+        fun wants(line: RectF) = own.none { it.contains(line.centerX(), line.centerY()) } && (page ||
+            taken.none { it.contains(line.centerX(), line.centerY()) } && rects.any { Zones.intersects(it, line) })
     }
 
     /** Cells our own drawing is changing, until [until]. [keep] had already changed before that. */
@@ -119,6 +121,8 @@ class LiveAreas<T>(
     private var pageTimedOut = false
     private var carry: Carry<T>? = null
     private var carryTries = 0
+    /** How far the page had gone when last looked at. The same twice means that it rests. */
+    private var lastWent: Int? = null
     private var carriedAt = 0L
     /** How far the last scroll that labels followed went, for the log. */
     var went = 0
@@ -201,8 +205,19 @@ class LiveAreas<T>(
 
     private fun stepPage(cur: Luma, moving: Float, now: Long): Read? {
         if (reading != null) return null
-        if (moving >= PAGE_STILL_SHARE) carryTries = 0
-        else if (carry != null && now > pageSince && carryTries++ < CARRY_TRIES && placeCarried(cur, now)) return null
+        val old = carry
+        if (old != null && now > pageSince) {
+            val still = moving < PAGE_STILL_SHARE
+            if (!still) carryTries = 0
+            if (carryTries < CARRY_TRIES) look(everything())?.let { picture ->
+                val dy = old.scroll.distance(picture)
+                // A video on the page never rests, but the page under it does.
+                val rests = still || dy != null && dy == lastWent
+                lastWent = dy
+                if (still) carryTries++
+                if (rests && placeCarried(picture, dy ?: 0, cur, now)) return null
+            }
+        }
         val waited = now - pageSince
         if (waited < REPAINT_MS) return null
         val busy = movedAt.count { it > 0L && now - it < STILL_MS }.toFloat() / base.size
@@ -210,7 +225,7 @@ class LiveAreas<T>(
         if (busy >= PAGE_STILL_SHARE && waited < pageMaxMs) return null
         pageTimedOut = busy >= PAGE_STILL_SHARE
         val all = everything()
-        return Read(all, true, listOf(all), emptySet(), emptySet(), emptyList(), now).also { reading = it }
+        return Read(all, true, listOf(all), emptySet(), emptySet(), emptyList(), now, own).also { reading = it }
     }
 
     private fun startPage(now: Long) {
@@ -218,7 +233,7 @@ class LiveAreas<T>(
         if (!page && bare != null && shown.isNotEmpty()) {
             val known = BooleanArray(base.size) { base[it] != UNKNOWN }
             for (a in list) if (a.hidden) eachCell(a.found.label) { known[it] = false }
-            carry = Carry(shown, Scroll(bare), known); carryTries = 0
+            carry = Carry(shown, Scroll(bare), known); carryTries = 0; lastWent = null
         }
         page = true; pageSince = now; reading = null
         list = emptyList(); shown = emptyList(); repaints = emptyList()
@@ -226,10 +241,9 @@ class LiveAreas<T>(
     }
 
     /** Puts the labels from before the scroll where their text is now. False if none can be found. */
-    private fun placeCarried(cur: Luma, now: Long): Boolean {
+    private fun placeCarried(picture: Picture, dy: Int, cur: Luma, now: Long): Boolean {
         val old = carry ?: return false
-        val picture = look(everything()) ?: return false
-        val scroll = old.scroll; val dy = scroll.distance(picture)
+        val scroll = old.scroll
         fun cell(i: Int) = RectF((i % columns * CELL).toFloat(), (i / columns * CELL).toFloat(), ((i % columns + 1) * CELL).toFloat(), ((i / columns + 1) * CELL).toFloat())
         val stayed = BooleanArray(base.size) { scroll.shows(picture, cell(it), 0, CELL, 4) }
         // Bars at the top and bottom that don't scroll along.
@@ -318,7 +332,7 @@ class LiveAreas<T>(
         // The full width, and some room above and below, so no line is cut in half.
         crop.left = 0f; crop.right = (columns * CELL).toFloat()
         crop.top -= CROP_PAD; crop.bottom += CROP_PAD
-        return Read(crop, false, rects, ids, insisted, list.filter { it.id !in ids }.map { it.box }, now).also { reading = it }
+        return Read(crop, false, rects, ids, insisted, list.filter { it.id !in ids }.map { it.box }, now, own).also { reading = it }
     }
 
     /** The picture [read] is going to be read from. */
@@ -342,7 +356,14 @@ class LiveAreas<T>(
         }
 
         if (read.page) {
-            // Scrolled on while reading: the labels would land in the wrong place.
+            // Scrolled on while reading: keep what was read for when the page rests.
+            if (found.isNotEmpty() && wentOn(read.at, read.picture)) {
+                for (i in base.indices) base[i] = luma.value(i)
+                basePicture = read.picture?.gray(); barePicture = basePicture?.copy()
+                page = false; shown = found.map { Area(nextId++, it) }; list = shown
+                startPage(now); pageTries = 0
+                return
+            }
             if (!pageTimedOut && pageTries < 2 && movedAt.count { it > read.at } > base.size * RETRY_SHARE) {
                 pageTries++; startPage(now); return
             }
@@ -430,10 +451,21 @@ class LiveAreas<T>(
         repaints = repaints + Repaint(rect, now + REPAINT_MS, keep)
     }
 
+    /**
+     * Whether the page went somewhere else after [since], when it looked like [before]. What
+     * moves under labels being drawn can't be told from the labels, so ask the rest of the page.
+     */
+    private fun wentOn(since: Long, before: Picture?): Boolean {
+        if (before == null || movedAt.count { it >= since } < WENT_CELLS) return false
+        val dy = Scroll(before.gray()).distance(look(everything()) ?: return false, shown.map { it.found.label }) ?: return false
+        return abs(dy) > Picture.REACH
+    }
+
     /** Takes what our labels look like as given, once they have reached the capture. */
     private fun finishRepaints(cur: Luma, now: Long) {
         val done = repaints.filter { it.until <= now }
         if (done.isEmpty()) return
+        if (!page && shown.isNotEmpty() && wentOn(now - REPAINT_MS * 2, barePicture)) { pageTries = 0; startPage(now); return }
         repaints = repaints - done.toSet()
         val visible = list.filter { !it.hidden }
         for (p in done) {
@@ -493,6 +525,8 @@ class LiveAreas<T>(
         const val STILL_MS = 300L
         private const val STILL_AFTER_SCROLL_MS = 100L
         private const val CARRY_TRIES = 6
+        /** Cells that have to move before it is worth finding out whether the page did. */
+        private const val WENT_CELLS = 24
         private const val EDGE = 48
         /** From changing our labels until the capture surely shows it. */
         const val REPAINT_MS = 200L

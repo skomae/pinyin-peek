@@ -9,32 +9,48 @@ import kotlin.math.min
 internal class Scroll(val before: Picture) {
     private val marks = marks(before)
     /** Rows with something on them. An empty row would match anywhere. */
-    private val rows: IntArray
+    private val rows = busy(BooleanArray(marks.size))
 
-    init {
-        val busy = (GAP until before.height).filter { y -> (0 until BANDS).sumOf { abs(marks[y * BANDS + it] - marks[(y - GAP) * BANDS + it]) } > TEXTURE }
-        rows = if (busy.size <= MAX_ROWS) busy.toIntArray() else IntArray(MAX_ROWS) { busy[(it.toLong() * busy.size / MAX_ROWS).toInt()] }
+    private fun busy(covered: BooleanArray): IntArray {
+        val busy = (GAP until before.height).filter { y ->
+            (0 until BANDS).sumOf { val i = y * BANDS + it; if (covered[i] || covered[i - GAP * BANDS]) 0 else abs(marks[i] - marks[i - GAP * BANDS]) } > TEXTURE
+        }
+        return if (busy.size <= MAX_ROWS) busy.toIntArray() else IntArray(MAX_ROWS) { busy[(it.toLong() * busy.size / MAX_ROWS).toInt()] }
     }
 
-    /** How far down (or, when negative, up) most of the page went; 0 when that can't be told. */
-    fun distance(now: Picture): Int {
-        if (now.width != before.width || now.height != before.height || rows.size < MIN_ROWS) return 0
+    /**
+     * How far down (or, when negative, up) most of the page went; null when that can't be told.
+     * What is under our own [labels] says nothing about the page and is left out.
+     */
+    fun distance(now: Picture, labels: List<RectF> = emptyList()): Int? {
+        if (now.width != before.width || now.height != before.height) return null
+        val covered = BooleanArray(marks.size)
+        for (l in labels) for (y in max(0, l.top.toInt())..min(now.height - 1, l.bottom.toInt())) for (b in 0 until BANDS)
+            if (l.right >= now.width * b / BANDS && l.left <= now.width * (b + 1) / BANDS) covered[y * BANDS + b] = true
+        val rows = if (labels.isEmpty()) rows else busy(covered)
+        if (rows.size < MIN_ROWS) return null
         val marks = marks(now)
         val reach = before.height * 4 / 5
-        var best = MIN_ROWS - 1; var at = 0
-        for (dy in -reach..reach) {
-            if (dy == 0) continue
+        var best = MIN_ROWS - 1; var at: Int? = null
+        for (step in -1..reach * 2) {
+            // Where it was first: bars that don't scroll along match there too, so it takes most of the page.
+            val dy = if (step < 0) 0 else step - reach
+            if (dy == 0 && step >= 0) continue
             var hits = 0
             for (i in rows.indices) {
                 // No chance left of beating the best.
                 if (hits + rows.size - i <= best) break
-                val y = rows[i] + dy
-                if (y < 0 || y >= now.height) continue
+                val from = rows[i] * BANDS; val to = from + dy * BANDS
+                if (to < 0 || to >= marks.size) continue
                 // Something else may be moving in part of the row.
-                var other = 0; var b = 0
-                while (b < BANDS && other <= 2) { if (abs(marks[y * BANDS + b] - this.marks[rows[i] * BANDS + b]) > CLOSE) other++; b++ }
-                if (other <= 2) hits++
+                var other = 0; var seen = 0; var b = 0
+                while (b < BANDS && other <= 2) {
+                    if (!covered[from + b] && !covered[to + b]) { seen++; if (abs(marks[to + b] - this.marks[from + b]) > CLOSE) other++ }
+                    b++
+                }
+                if (seen >= MIN_BANDS && other * 4 <= seen) hits++
             }
+            if (dy == 0) { if (hits >= rows.size * STAYED) return 0 else continue }
             if (hits > best) { best = hits; at = dy }
         }
         return at
@@ -55,12 +71,14 @@ internal class Scroll(val before: Picture) {
 
     private companion object {
         const val BANDS = 8
+        const val MIN_BANDS = 3
         const val GAP = 2
         const val ACROSS = 5
         const val TEXTURE = 40
         const val MAX_ROWS = 300
         const val MIN_ROWS = 24
         const val CLOSE = 3
+        const val STAYED = 0.5f
         const val SAME = 3
 
         /** Average brightness of every row, in [BANDS] pieces. */

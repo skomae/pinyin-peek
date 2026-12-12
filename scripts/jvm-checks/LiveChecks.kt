@@ -243,6 +243,37 @@ fun liveChecks(check: (String, Boolean, String) -> Unit) {
         for (i in 1..20) { s.slideX = i % 3 - 1; s.slideY = i / 3 % 3 - 1; p.run(3000) }
         check("live: sliding beside a moving picture keeps the labels", p.downs.isEmpty() && p.reads <= 12, "${p.reads} reads in 60 s, ${p.downs}")
     }
+    for (solid in listOf(false, true)) {
+        val name = if (solid) ", English" else ", pinyin"
+        // A feed with a video that never stops, scrolling along with the posts.
+        val posts = (-20 until 60).map { Text("第$it 条消息的内容", 4 + (it and 3) * 3, 12 + it * 9, 22 + (it * 7 and 15), 3) }
+        fun feed() = Screen(posts).apply {
+            bar = 8
+            extra = { c, r, t, v -> val at = r + scrollPx / CELL; if (c in 42 until 70 && at in 60 until 130) noise(c, at, (t / 40).toInt()) else v }
+        }
+        run {
+            val s = feed(); val p = Phone(s, solid); p.run(5000)
+            check("live: a feed with a video$name", p.right(), "${p.says()} of ${s.visible().map { it.says }}")
+            p.forget()
+            p.run(600) { t -> s.scrollPx = (t * 7 / 10).toInt() }
+            s.scrollPx = 431; val stop = p.now
+            while (p.live.shown.size < 3 && p.now - stop < 3000) p.run(50)
+            val kept = p.live.shown.toList()
+            check("live: scrolling beside a video, labels are back soon$name", p.now - stop <= 300 && p.reads == 0, "after ${p.now - stop} ms, ${p.reads} reads")
+            check("live: scrolling beside a video, each in its place$name", kept.all { a -> s.visible().any { it.says == a.value.says && it.box.top == a.box.top } }, "")
+            p.run(4000)
+            check("live: scrolling beside a video, the rest follows$name", p.right(), "${p.live.shown.size} of ${s.visible().size}")
+        }
+        // The page drifts on a little just after labels were put up, or while it was being read.
+        for (late in listOf(-200L, 0L, 50L, 100L, 150L, 200L)) {
+            val s = feed(); s.extra = { c, r, _, v -> val at = r + s.scrollPx / CELL; if (c in 42 until 70 && at in 20 until 130) noise(c, at, 3) else v }
+            val p = Phone(s, solid)
+            if (late < 0) { while (p.reads == 0) p.run(50) } else { while (p.live.shown.isEmpty()) p.run(50); p.run(late) }
+            p.run(150) { t -> s.scrollPx = (t / 2).toInt() }; s.scrollPx = 77
+            p.run(3000)
+            check("live: drifting on $late ms after a read leaves no label behind$name", p.right(), "${p.live.shown.map { it.value.says to it.box.top }} for ${s.visible().map { it.says to it.box.top }}")
+        }
+    }
     for (solid in listOf(false, true)) for (way in listOf(-1, 1)) {
         val name = (if (way > 0) "up" else "down") + if (solid) ", English" else ", pinyin"
         // A long page under a title bar and over a tab bar, with a picture moving in it.
