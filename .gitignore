@@ -4,6 +4,7 @@ build/
 .kotlin/
 app/build/
 local.properties
+scripts/jvm-checks/out/
 captures/
 *.apk
 *.aab

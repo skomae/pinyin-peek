@@ -21,5 +21,6 @@ JAVA=$HOME/jdks/jdk-21.0.13.1+2/Contents/Home/bin/java
   "$REPO/app/src/main/java/com/pinyinpeek/camera/LabelGeometry.kt" \
   "$REPO/app/src/main/java/com/pinyinpeek/camera/SourcePin.kt" \
   "$REPO/app/src/main/java/com/pinyinpeek/translation/TranslationMemory.kt" \
+  "$REPO/app/src/main/java/com/pinyinpeek/floating/Zones.kt" \
   Assertions.kt
 "$JAVA" -cp "out:$SL" AssertionsKt
