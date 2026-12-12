@@ -2,10 +2,15 @@ package com.pinyinpeek
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Bundle
+import android.os.PowerManager
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,8 +36,29 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.pinyinpeek.camera.CameraScreen
+import com.pinyinpeek.camera.CameraViewModel
 
 class MainActivity : FragmentActivity() {
+    private val cameraVm: CameraViewModel by viewModels()
+
+    /** Coming back from another app always starts at the camera, with a way back. */
+    override fun onStop() {
+        super.onStop()
+        // Folding the phone, or just turning the screen off, isn't leaving.
+        if (isChangingConfigurations || !getSystemService(PowerManager::class.java).isInteractive) return
+        cameraVm.leaveForCamera(::screenThumbnail)
+    }
+
+    private fun screenThumbnail(): Bitmap? = try {
+        val view = window.decorView
+        val scale = 360f / maxOf(view.width, view.height)
+        Bitmap.createBitmap((view.width * scale).toInt(), (view.height * scale).toInt(), Bitmap.Config.ARGB_8888)
+            .also { view.draw(Canvas(it).apply { scale(scale, scale) }) }
+    } catch (e: Exception) {
+        Log.w("PinyinPeek", "thumbnail failed", e)
+        null
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()

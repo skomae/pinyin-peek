@@ -72,6 +72,9 @@ dependencies {
     implementation("androidx.room:room-ktx:2.7.1")
     kapt("androidx.room:room-compiler:2.7.1")
 
+    // Background model download and retry
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
+
     // Core
     implementation("androidx.core:core-ktx:1.18.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.10.0")

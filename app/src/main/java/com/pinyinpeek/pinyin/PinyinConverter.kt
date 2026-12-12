@@ -25,7 +25,8 @@ object PinyinConverter {
 
     fun toPinyinChars(text: String): List<PinyinChar> {
         return text.map { c ->
-            if (isChinese(c)) {
+            // Not isChinese(): that includes CJK punctuation, which has no pinyin.
+            if (Character.isIdeographic(c.code)) {
                 val p = hanToPinyin.transliterate(c.toString()).trimStart().trim()
                 PinyinChar(c, p)
             } else {
