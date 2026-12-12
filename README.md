@@ -63,6 +63,12 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 ./gradlew assembleDebug
 ```
 
+GitHub also builds the APK for every pull request and every push to `main`
+(`.github/workflows/build-apk.yml`). Download `pinyin-peek-debug-apk` from the run's page under
+Actions. Android only installs it over an existing copy if both were signed with the same key:
+save your `~/.android/debug.keystore`, base64-encoded, as the repository secret
+`DEBUG_KEYSTORE_BASE64`. Without it, uninstall the app first, which deletes saved words.
+
 ## Stack
 
 - Kotlin + Jetpack Compose + CameraX
