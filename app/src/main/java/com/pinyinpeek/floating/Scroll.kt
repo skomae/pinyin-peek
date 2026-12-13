@@ -31,29 +31,46 @@ internal class Scroll(val before: Picture) {
         if (rows.size < MIN_ROWS) return null
         val marks = marks(now)
         val reach = before.height * 4 / 5
+        // Where it was first: bars that don't scroll along match there too, so it takes most of the page.
+        if (hits(marks, covered, rows, 0, MIN_ROWS - 1) >= rows.size * STAYED) return 0
+        // A few rows say roughly where it went. Knowing how many match there, nearly every other
+        // distance can be given up on early; the answer is the same as without.
+        val few = IntArray((rows.size + FEW - 1) / FEW) { rows[it * FEW] }
+        var guess = 0; var most = 0
+        for (dy in -reach..reach) {
+            if (dy == 0) continue
+            val n = hits(marks, covered, few, dy, most)
+            if (n > most) { most = n; guess = dy }
+        }
         var best = MIN_ROWS - 1; var at: Int? = null
-        for (step in -1..reach * 2) {
-            // Where it was first: bars that don't scroll along match there too, so it takes most of the page.
-            val dy = if (step < 0) 0 else step - reach
-            if (dy == 0 && step >= 0) continue
-            var hits = 0
-            for (i in rows.indices) {
-                // No chance left of beating the best.
-                if (hits + rows.size - i <= best) break
-                val from = rows[i] * BANDS; val to = from + dy * BANDS
-                if (to < 0 || to >= marks.size) continue
-                // Something else may be moving in part of the row.
-                var other = 0; var seen = 0; var b = 0
-                while (b < BANDS && other <= 2) {
-                    if (!covered[from + b] && !covered[to + b]) { seen++; if (abs(marks[to + b] - this.marks[from + b]) > CLOSE) other++ }
-                    b++
-                }
-                if (seen >= MIN_BANDS && other * 4 <= seen) hits++
-            }
-            if (dy == 0) { if (hits >= rows.size * STAYED) return 0 else continue }
-            if (hits > best) { best = hits; at = dy }
+        // One less, so that the first of several equally good distances still wins.
+        if (guess != 0) best = max(best, hits(marks, covered, rows, guess, best) - 1)
+        for (dy in -reach..reach) {
+            if (dy == 0) continue
+            val n = hits(marks, covered, rows, dy, best)
+            if (n > best) { best = n; at = dy }
         }
         return at
+    }
+
+    /** How many of [rows] are [dy] further down in [now], or too few when that can't be more than [best]. */
+    private fun hits(now: IntArray, covered: BooleanArray, rows: IntArray, dy: Int, best: Int): Int {
+        val was = marks
+        var hits = 0
+        for (i in rows.indices) {
+            // No chance left of beating the best.
+            if (hits + rows.size - i <= best) break
+            val from = rows[i] * BANDS; val to = from + dy * BANDS
+            if (to < 0 || to >= now.size) continue
+            // Something else may be moving in part of the row.
+            var other = 0; var seen = 0; var b = 0
+            while (b < BANDS && other <= 2) {
+                if (!covered[from + b] && !covered[to + b]) { seen++; if (abs(now[to + b] - was[from + b]) > CLOSE) other++ }
+                b++
+            }
+            if (seen >= MIN_BANDS && other * 4 <= seen) hits++
+        }
+        return hits
     }
 
     /** Whether [rect] of [now] shows exactly what was [dy] higher up before. */
@@ -77,18 +94,28 @@ internal class Scroll(val before: Picture) {
         const val TEXTURE = 40
         const val MAX_ROWS = 300
         const val MIN_ROWS = 24
+        /** One row in this many is enough for a guess. */
+        const val FEW = 8
         const val CLOSE = 3
         const val STAYED = 0.5f
         const val SAME = 3
 
+        /** As in [Picture], which is slower at its own when it has to share it. */
+        fun brightness(p: ByteArray, i: Int) =
+            ((p[i].toInt() and 0xFF) * 3 + (p[i + 1].toInt() and 0xFF) * 6 + (p[i + 2].toInt() and 0xFF)) / 10
+
         /** Average brightness of every row, in [BANDS] pieces. */
         fun marks(p: Picture): IntArray {
             val out = IntArray(p.height * BANDS)
+            // Straight from the bytes: this is done for a whole screen, many times a second.
+            val pixels = p.pixels; val colour = p.colour; val size = if (colour) 4 else 1
             for (y in 0 until p.height) for (b in 0 until BANDS) {
+                val first = p.width * b / BANDS
+                var i = (y * p.width + first) * size; val end = (y * p.width + p.width * (b + 1) / BANDS) * size
                 var sum = 0; var n = 0
-                var x = p.left + p.width * b / BANDS; val end = p.left + p.width * (b + 1) / BANDS
-                while (x < end) { sum += p.at(x, p.top + y); n++; x += ACROSS }
-                out[y * BANDS + b] = if (n == 0) 0 else sum / n
+                if (colour) while (i < end) { sum += brightness(pixels, i); n++; i += ACROSS * 4 }
+                else while (i < end) { sum += pixels[i].toInt() and 0xFF; n++; i += ACROSS }
+                if (n > 0) out[y * BANDS + b] = sum / n
             }
             return out
         }
