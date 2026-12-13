@@ -1,10 +1,12 @@
 package com.pinyinpeek
 
 import android.Manifest
+import android.content.ContentResolver
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.net.Uri
 import android.os.Bundle
 import android.os.PowerManager
 import android.util.Log
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -35,9 +38,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pinyinpeek.camera.CameraScreen
 import com.pinyinpeek.camera.CameraViewModel
+import com.pinyinpeek.camera.rememberPhotoPicker
 import com.pinyinpeek.floating.FloatingService
 
 class MainActivity : FragmentActivity() {
@@ -61,15 +67,21 @@ class MainActivity : FragmentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        showFrozenScreen(intent)
+        openPicture(intent)
     }
 
-    /** Shows the screen the floating button read, as a photo to select text in. */
-    private fun showFrozenScreen(intent: Intent) {
-        if (intent.action != ACTION_READ_SCREEN) return
-        val app = application as PinyinPeekApp
-        app.frozenScreen?.let(cameraVm::showPhoto)
-        app.frozenScreen = null
+    /** Opens a picture sent from another app's share menu, or the screen the floating button read. */
+    private fun openPicture(intent: Intent) {
+        if (intent.action == ACTION_READ_SCREEN) {
+            val app = application as PinyinPeekApp
+            app.frozenScreen?.let(cameraVm::showPhoto)
+            app.frozenScreen = null
+            return
+        }
+        if (intent.action != Intent.ACTION_SEND) return
+        val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java) ?: return
+        // Only what the other app granted, never a path into this app's own files.
+        if (uri.scheme == ContentResolver.SCHEME_CONTENT) cameraVm.openPhoto(uri)
     }
 
     private fun screenThumbnail(): Bitmap? = try {
@@ -86,12 +98,12 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         // Not when Android recreates the screen, which keeps what was open.
-        if (savedInstanceState == null) showFrozenScreen(intent)
+        if (savedInstanceState == null) openPicture(intent)
         setContent {
             MaterialTheme(
                 colorScheme = PINYIN_PEEK_COLORS,
             ) {
-                App()
+                App(cameraVm)
             }
         }
     }
@@ -115,7 +127,7 @@ internal val PINYIN_PEEK_COLORS = darkColorScheme(
 )
 
 @Composable
-fun App() {
+fun App(cameraVm: CameraViewModel) {
     val context = LocalContext.current
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -130,13 +142,17 @@ fun App() {
     ) { granted -> hasCameraPermission = granted }
 
     LaunchedEffect(Unit) {
-        if (!hasCameraPermission) {
+        if (!hasCameraPermission && cameraVm.state.value.isPreview) {
             permissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
-    if (hasCameraPermission) {
-        CameraScreen()
+    val state by cameraVm.state.collectAsStateWithLifecycle()
+    val showDict by cameraVm.showDict.collectAsStateWithLifecycle()
+
+    // Pictures from other apps and saved words don't need the camera.
+    if (hasCameraPermission || !state.isPreview || showDict) {
+        CameraScreen(cameraVm)
     } else {
         Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -148,6 +164,7 @@ fun App() {
                 Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
                     Text("Grant Permission")
                 }
+                TextButton(onClick = rememberPhotoPicker(cameraVm)) { Text("Open a photo instead") }
             }
         }
     }

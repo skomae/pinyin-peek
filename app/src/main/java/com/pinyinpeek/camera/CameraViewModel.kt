@@ -7,7 +7,9 @@ import android.graphics.ImageFormat
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.graphics.RectF
+import android.net.Uri
 import android.util.Log
+import android.widget.Toast
 import androidx.camera.core.ImageProxy
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -300,6 +302,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _state.value = AppState()
     }
     fun toggleDict() { _showDict.value = !_showDict.value }
+
+    /** Opens a picture chosen in the photo picker or shared by another app. */
+    fun openPhoto(uri: Uri) {
+        scanJob?.cancel(); translateJob?.cancel(); stabilizer.clear(); sourcePin.clear()
+        _showDict.value = false
+        _state.value = AppState(isPreview = false, fromCamera = false, isProcessing = true)
+        scanJob = viewModelScope.launch {
+            val photo = withContext(Dispatchers.IO) { loadPhoto(getApplication(), uri) }
+            if (photo != null) showPhoto(photo)
+            else {
+                Toast.makeText(getApplication(), "Couldn't open that picture", Toast.LENGTH_SHORT).show()
+                _state.value = AppState()
+            }
+        }
+    }
 
     /**
      * Shows [photo] as the frozen screen, so text can be boxed on it.

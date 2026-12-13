@@ -11,6 +11,7 @@ import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.ExperimentalZeroShutterLag
 import androidx.camera.core.ImageCapture
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
@@ -126,10 +128,11 @@ fun CameraScreen(
         if (state.isPreview) {
             PreviewMode(cameraVm)
         } else {
-            FrozenMode(state, cameraVm)
+            FrozenMode(state, cameraVm, onEngine = { showEngineSettings = true })
         }
         // The engine choice: explicit, remembered, and never switched on the user's behalf.
-        if (!showEngineSettings) {
+        // Once there are results it moves into the bottom bar, whose buttons it would cover.
+        if (!showEngineSettings && (state.isPreview || state.recognizedText.isEmpty())) {
             FilledTonalButton(
                 onClick = { showEngineSettings = true },
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
@@ -259,6 +262,13 @@ private fun PreviewMode(cameraVm: CameraViewModel) {
         if (!isCapturing) Button(onClick = { imageCapture?.let(::takePhoto) },
             modifier = Modifier.align(Alignment.BottomCenter).padding(32.dp).size(72.dp).clip(CircleShape), contentPadding = PaddingValues(0.dp)
         ) { Icon(Icons.Default.PhotoCamera, "Capture", modifier = Modifier.fillMaxSize().padding(8.dp)) }
+        if (!isCapturing) {
+            val pickPhoto = rememberPhotoPicker(cameraVm)
+            // Right of the shutter: on a 360 dp wide phone the left side is taken by the OCR button.
+            FilledTonalIconButton(onClick = pickPhoto,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 40.dp).offset(x = 96.dp).size(56.dp)
+            ) { Icon(Icons.Default.PhotoLibrary, "Open a photo", tint = Color.White) }
+        }
         if (isCapturing) CircularProgressIndicator(Modifier.align(Alignment.Center), color = GLOW)
         if (!isCapturing && lenses.size > 1) {
             LensPicker(lenses, lens, onPick = { lens = it },
@@ -271,6 +281,15 @@ private fun PreviewMode(cameraVm: CameraViewModel) {
             GoBackThumbnail(it, onClick = { cameraVm.returnToLastView() }, modifier = Modifier.align(Alignment.TopStart))
         }
     }
+}
+
+/** Opens the system's photo picker, which needs no permission. */
+@Composable
+fun rememberPhotoPicker(cameraVm: CameraViewModel): () -> Unit {
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) cameraVm.openPhoto(uri)
+    }
+    return { launcher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
 }
 
 @Composable
@@ -386,7 +405,7 @@ private fun clampPan(pan: Offset, zoom: Float, angle: Float, width: Int, height:
 }
 
 @Composable
-private fun FrozenMode(state: AppState, cameraVm: CameraViewModel) {
+private fun FrozenMode(state: AppState, cameraVm: CameraViewModel, onEngine: () -> Unit) {
     // Track the frozen image view size for coordinate mapping
     var viewWidth by remember { mutableStateOf(0) }
     var viewHeight by remember { mutableStateOf(0) }
@@ -429,7 +448,8 @@ private fun FrozenMode(state: AppState, cameraVm: CameraViewModel) {
         if (!hasResults || baseScale <= 0f) return@LaunchedEffect
         val margin = with(density) { 28.dp.toPx() }
         val top = with(density) { 72.dp.toPx() }
-        val bottom = with(density) { 150.dp.toPx() }
+        // The result bar, at its height with no word selected.
+        val bottom = with(density) { 205.dp.toPx() }
         val sel = state.selection
         val w = (sel.width() * baseScale).coerceAtLeast(1f)
         val h = (sel.height() * baseScale).coerceAtLeast(1f)
@@ -585,6 +605,7 @@ private fun FrozenMode(state: AppState, cameraVm: CameraViewModel) {
                 state = state,
                 selected = chosen?.let { state.words[it] },
                 cameraVm = cameraVm,
+                onEngine = onEngine,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
@@ -595,7 +616,7 @@ private fun FrozenMode(state: AppState, cameraVm: CameraViewModel) {
         if (state.isProcessing) CircularProgressIndicator(Modifier.align(Alignment.Center), color = GLOW)
 
         // "Tap and drag to select text" hint when frozen with no action yet
-        if (!state.hasSelection && !state.isProcessing && state.recognizedText.isEmpty()) {
+        if (state.capturedBitmap != null && !state.hasSelection && !state.isProcessing && state.recognizedText.isEmpty()) {
             Box(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(start = 24.dp, end = 24.dp, top = 72.dp)) {
                 Card(colors = CardDefaults.cardColors(containerColor = CARD_BG), shape = RoundedCornerShape(8.dp)) {
                     Text("Drag a box around the text. Use two fingers to zoom, turn and move.", modifier = Modifier.padding(12.dp),
@@ -615,7 +636,9 @@ private fun FrozenMode(state: AppState, cameraVm: CameraViewModel) {
 
 /** Bottom bar: the passage's translation, the tapped word's dictionary entries, and actions. */
 @Composable
-private fun ResultBar(state: AppState, selected: AnnotatedWord?, cameraVm: CameraViewModel, modifier: Modifier) {
+private fun ResultBar(
+    state: AppState, selected: AnnotatedWord?, cameraVm: CameraViewModel, onEngine: () -> Unit, modifier: Modifier,
+) {
     Card(
         colors = CardDefaults.cardColors(containerColor = CARD_BG),
         shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
@@ -691,6 +714,7 @@ private fun ResultBar(state: AppState, selected: AnnotatedWord?, cameraVm: Camer
                 TextButton(onClick = { cameraVm.retake() }) {
                     Text(if (state.fromCamera) "Retake" else "Camera", fontSize = 12.sp, color = Color(0xFF888888))
                 }
+                TextButton(onClick = onEngine) { Text("OCR", fontSize = 12.sp, color = Color(0xFF888888)) }
             }
         }
     }

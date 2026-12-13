@@ -7,3 +7,7 @@
 # the classpath; keep it intact under R8.
 -keep class com.hankcs.hanlp.** { *; }
 -dontwarn com.hankcs.hanlp.**
+
+
+# ONNX Runtime: its native side looks classes up by name.
+-keep class ai.onnxruntime.** { *; }

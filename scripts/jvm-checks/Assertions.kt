@@ -149,24 +149,38 @@ fun main() {
 
     // The same box, whatever the pinyin inside it, gives the same pill in the same place.
     val boxA = RectF(100f, 200f, 140f, 240f)
-    val p1 = LabelGeometry.pinyinRect(boxA, 40f)
-    val p2 = LabelGeometry.pinyinRect(boxA, 40f)
+    val p1 = LabelGeometry.pinyinRect(boxA, 40f, 14.4f)
+    val p2 = LabelGeometry.pinyinRect(boxA, 40f, 14.4f)
     check("pinyin pill is a function of the box", p1.left == p2.left && p1.top == p2.top && p1.right == p2.right,
         p1.toString())
     check("pinyin pill stays above its box", p1.bottom <= boxA.top + 0.1f * 40f + 0.01f && p1.bottom > boxA.top - 1f,
         p1.toString())
-    check("pinyin pill is fixed-width, room for a syllable", near(p1.width(), 40f * LabelGeometry.PINYIN_WIDEN),
+    check("pinyin pill is fixed-width, room for a syllable", near(p1.width(), 14.4f * LabelGeometry.SYLLABLE_EMS),
         p1.width().toString())
     check("pinyin pill is called twice the same distance from the box edge",
         near(p1.left - boxA.centerX(), -(p1.right - boxA.centerX())))
 
+    // Large characters, with the font at its cap: the pill follows the text, not the
+    // character, so it doesn't black out the line above. Tiny ones keep the old limits.
+    val big = RectF(100f, 600f, 300f, 800f)
+    val pBig = LabelGeometry.pinyinRect(big, 200f, 60f)
+    check("pinyin pill is one line tall over large text", pBig.height() <= 60f * 1.3f, pBig.height().toString())
+    check("pinyin pill leaves the line above readable", pBig.top > big.top - 200f * 0.35f, pBig.toString())
+    check("pinyin pill still has room for zhuang", pBig.width() >= 60f * 3.6f, pBig.width().toString())
+    val pTiny = LabelGeometry.pinyinRect(RectF(0f, 50f, 12f, 62f), 12f, 21f)
+    check("pinyin pill over tiny text stays near its character",
+        near(pTiny.width(), 12f * LabelGeometry.PINYIN_WIDEN) && near(pTiny.height(), 12f * LabelGeometry.PINYIN_HEIGHT),
+        pTiny.toString())
+    val gBig = LabelGeometry.glossRect(big, 200f, 48f, 1, false)
+    check("gloss pill is one line tall over large text", gBig.height() <= 48f * 1.3f, gBig.height().toString())
+
     // Gloss pills likewise, one and two lines, horizontal and vertical.
-    val g1 = LabelGeometry.glossRect(boxA, 40f, 1, false)
-    val g2 = LabelGeometry.glossRect(boxA, 40f, 2, false)
-    check("gloss pill is a function of the box", g1.left == LabelGeometry.glossRect(boxA, 40f, 1, false).left)
+    val g1 = LabelGeometry.glossRect(boxA, 40f, 11.2f, 1, false)
+    val g2 = LabelGeometry.glossRect(boxA, 40f, 11.2f, 2, false)
+    check("gloss pill is a function of the box", g1.left == LabelGeometry.glossRect(boxA, 40f, 11.2f, 1, false).left)
     check("two-line gloss is twice as tall", near(g2.height(), 2f * g1.height()), g1.height().toString() + "/" + g2.height())
     check("gloss sits under its word", g1.top >= boxA.bottom - 2.1f, g1.toString())
-    val gv = LabelGeometry.glossRect(boxA, 40f, 2, true)
+    val gv = LabelGeometry.glossRect(boxA, 40f, 11.2f, 2, true)
     check("vertical gloss turns beside the column", gv.width() < gv.height() && gv.right <= boxA.right + 0.01f,
         gv.toString())
 
@@ -225,6 +239,15 @@ fun main() {
     val eased = stabilizer.accept(listOf(moved))
     check("a moved box is eased, not snapped", eased !== shown && near(eased[0].chars[0].box.left, 4f * 0.35f, 0.5f),
         eased[0].chars[0].box.left.toString())
+
+    // A later reading that splits words differently pairs 天气 with the 气 it replaces.
+    // Each label must land on its own character, not partway from the old word's first.
+    val regrouped = AnnotationStabilizer()
+    regrouped.accept(listOf(word("气", 60f, 0f, 60f)))
+    val settled = regrouped.accept(listOf(word("天气", 0f, 0f, 60f)), final = true)
+    check("a regrouped word lands on its own characters",
+        settled.size == 1 && near(settled[0].chars[0].box.left, 0f) && near(settled[0].chars[1].box.left, 60f),
+        settled.flatMap { it.chars }.map { it.box.left }.toString())
 
     val far = word("再见", 500f, 500f, 30f)
     stabilizer.accept(listOf(far))
@@ -493,6 +516,8 @@ fun main() {
     val flingActions = flingTracker.observe(2, ramp(8), T0 + 80)
     check("a fling -> Reset, never a track",
         flingActions.size == 1 && flingActions[0] is Action.Reset, kinds(flingActions))
+
+    liveChecks(::check)
 
     println()
     println(if (failures == 0) "ALL $checks CHECKS PASSED" else "$failures of $checks CHECKS FAILED")

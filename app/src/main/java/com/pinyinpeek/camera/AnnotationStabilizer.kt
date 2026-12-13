@@ -114,7 +114,7 @@ class AnnotationStabilizer(
 
     /**
      * The old word with its boxes eased toward the new reading's, or the new word
-     * when it says something else. A box that jumps a long way snaps: it moved.
+     * when it says something else. Only jitter is eased; see [ease].
      */
     private fun merge(old: AnnotatedWord, fresh: AnnotatedWord, final: Boolean): AnnotatedWord {
         val same = !final && saysTheSame(old.text, fresh.text)
@@ -131,7 +131,8 @@ class AnnotationStabilizer(
             }
             return if (moved) old.copy(chars = eased) else old
         }
-        // A different reading is shown at once, but from where its label already was.
+        // A different reading is shown at once. Its characters need not line up with the
+        // old word's (天气 may replace 气), so only a box already in place is eased.
         val eased = fresh.chars.mapIndexed { i, c ->
             val from = old.chars.getOrNull(i)?.box
             AnnotatedChar(c.char, c.pinyin, if (from == null) c.box else ease(from, c.box))
@@ -139,13 +140,19 @@ class AnnotationStabilizer(
         return fresh.copy(chars = eased)
     }
 
-    /** Moves [from] a little toward [to]; returns [from] itself when it barely moved. */
+    /**
+     * Moves [from] a little toward [to]; returns [from] itself when it barely moved.
+     *
+     * A shift of more than [JITTER] of a character is not noise: the box belongs to
+     * another character, or was wrong before. It snaps, because there may be no later
+     * reading to finish the move, and a label left halfway sits over the wrong character.
+     */
     private fun ease(from: RectF, to: RectF): RectF {
         val dx = to.left - from.left; val dy = to.top - from.top
         val dr = to.right - from.right; val db = to.bottom - from.bottom
         val jump = max(max(abs(dx), abs(dy)), max(abs(dr), abs(db)))
         if (jump < 0.5f) return from
-        if (jump > max(from.width(), from.height())) return to
+        if (jump > min(to.width(), to.height()) * JITTER) return to
         return RectF(
             from.left + dx * smoothing, from.top + dy * smoothing,
             from.right + dr * smoothing, from.bottom + db * smoothing,
@@ -182,4 +189,9 @@ class AnnotationStabilizer(
 
     private fun distance(a: RectF, b: RectF): Float =
         kotlin.math.hypot(a.centerX() - b.centerX(), a.centerY() - b.centerY())
+
+    private companion object {
+        /** The largest shift that counts as noise, as a share of a character. */
+        const val JITTER = 0.25f
+    }
 }

@@ -19,6 +19,8 @@ class RectF(@JvmField var left: Float, @JvmField var top: Float, @JvmField var r
         right = maxOf(right, o.right); bottom = maxOf(bottom, o.bottom)
     }
 
+    fun offset(dx: Float, dy: Float) { left += dx; top += dy; right += dx; bottom += dy }
+
     /** Grows (or, with a negative delta, shrinks) by [dx] on the left and right, [dy] top and bottom. */
     fun inset(dx: Float, dy: Float) {
         left += dx; top += dy; right -= dx; bottom -= dy

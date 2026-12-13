@@ -8,8 +8,12 @@ import android.graphics.RectF
  * A label is never sized to the text it holds. Two readings of the same character
  * that disagree by a letter must give the same pill in the same place, or the pills
  * next to them move too and the whole overlay shuffles on every pass. So every
- * number here comes from the character box: the pill is the box widened by a fixed
- * share, and the text inside is auto-sized within it, never allowed to grow it.
+ * number here comes from the character box, or from the label's base font size, which
+ * is itself worked out from the character size. The text inside is auto-sized within
+ * the pill, never allowed to grow it.
+ *
+ * The font size is what keeps pills tight: it stops growing at a readable size, so a
+ * pill that followed the character alone would be mostly empty black over large text.
  *
  * Kept free of Compose so the arithmetic can be asserted on a JVM.
  */
@@ -21,16 +25,22 @@ object LabelGeometry {
     /** Character sizes snap to this many pixels. */
     const val QUANTUM = 2f
 
-    /** A pinyin pill is this many character widths wide, whatever the pinyin says. */
+    /** A pinyin pill is at most this many character widths wide, whatever the pinyin says. */
     const val PINYIN_WIDEN = 1.45f
 
-    /** A pinyin pill is this many character heights tall. */
+    /** A pinyin pill is at most this many character heights tall. */
     const val PINYIN_HEIGHT = 1.3f
+
+    /** Room for the longest syllable ("zhuang"), in font sizes. A pinyin pill is no wider. */
+    const val SYLLABLE_EMS = 3.8f
+
+    /** Height of one line of label text, accents and descenders included, in font sizes. */
+    const val LINE_EMS = 1.25f
 
     /** A gloss pill is at least this many character widths long. */
     const val GLOSS_WIDEN = 2.2f
 
-    /** One line of a gloss pill is this share of a character height. */
+    /** One line of a gloss pill is at most this share of a character height. */
     const val GLOSS_LINE = 0.42f
 
     /**
@@ -46,23 +56,27 @@ object LabelGeometry {
         return maxOf(snapped, QUANTUM)
     }
 
-    /** The pill a character's pinyin is drawn in: above the box, a fixed width and height. */
-    fun pinyinRect(box: RectF, charSize: Float): RectF {
-        val width = maxOf(box.width() * PINYIN_WIDEN, charSize * 0.9f)
+    /**
+     * The pill a character's pinyin is drawn in: above the box, with room for one line
+     * of any syllable at [fontPx], the base size of the pinyin labels.
+     */
+    fun pinyinRect(box: RectF, charSize: Float, fontPx: Float): RectF {
+        val width = minOf(maxOf(box.width() * PINYIN_WIDEN, charSize * 0.9f), fontPx * SYLLABLE_EMS)
+        val height = minOf(charSize * PINYIN_HEIGHT, fontPx * LINE_EMS)
         val bottom = box.top + charSize * 0.1f
         return RectF(
-            box.centerX() - width / 2f, bottom - charSize * PINYIN_HEIGHT,
+            box.centerX() - width / 2f, bottom - height,
             box.centerX() + width / 2f, bottom,
         )
     }
 
     /**
-     * The pill a word's gloss is drawn in, [lines] lines tall. Horizontal glosses sit
+     * The pill a word's gloss is drawn in, [lines] lines tall at [fontPx]. Horizontal glosses sit
      * under the word and run across it; vertical ones turn to sit beside the column.
      */
-    fun glossRect(box: RectF, charSize: Float, lines: Int, vertical: Boolean): RectF {
+    fun glossRect(box: RectF, charSize: Float, fontPx: Float, lines: Int, vertical: Boolean): RectF {
         val along = maxOf(if (vertical) box.height() else box.width(), charSize * GLOSS_WIDEN)
-        val across = charSize * GLOSS_LINE * lines
+        val across = minOf(charSize * GLOSS_LINE, fontPx * LINE_EMS) * lines
         return if (vertical) {
             val right = box.right - charSize * 0.05f
             RectF(right - across, box.centerY() - along / 2f, right, box.centerY() + along / 2f)
