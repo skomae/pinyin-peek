@@ -14,15 +14,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,10 +34,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pinyinpeek.ocr.ColorOsAvailability
+import com.pinyinpeek.ocr.NpuOcr
 import com.pinyinpeek.ocr.OcrEngine
 import com.pinyinpeek.ocr.OcrEngineChoice
 
@@ -52,6 +57,9 @@ fun OcrEngineSettings(onClose: () -> Unit) {
     val context = LocalContext.current
     var selected by remember { mutableStateOf(OcrEngine.choice()) }
     var colorOs by remember { mutableStateOf<ColorOsAvailability?>(null) }
+
+    var npu by remember { mutableStateOf(NpuOcr.on) }
+    val npuStatus by NpuOcr.statusFlow.collectAsState()
 
     LaunchedEffect(Unit) { colorOs = OcrEngine.colorOsAvailability() }
 
@@ -94,6 +102,21 @@ fun OcrEngineSettings(onClose: () -> Unit) {
                 if (selected == OcrEngineChoice.COLOROS && colorOs?.available == false) {
                     Text("ML Kit reads the text until ColorOS OCR can run.",
                         fontSize = 11.sp, color = Color(0xFFFFB74D), modifier = Modifier.padding(top = 4.dp))
+                }
+
+                if (NpuOcr.supported) {
+                    Row(verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
+                            .toggleable(npu, role = Role.Switch) { npu = it; NpuOcr.turn(context, it) }) {
+                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text("Prefer the NPU", fontSize = 15.sp, color = Color.White)
+                            Text("For the floating button: reads the screen on this phone's AI chip. " +
+                                "When that can't be used, the engine above does it.",
+                                fontSize = 11.sp, lineHeight = 15.sp, color = Color(0xFF999999))
+                            if (npu) Text(npuStatus, fontSize = 11.sp, lineHeight = 15.sp, color = GLOW)
+                        }
+                        Switch(checked = npu, onCheckedChange = null)
+                    }
                 }
 
                 Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {

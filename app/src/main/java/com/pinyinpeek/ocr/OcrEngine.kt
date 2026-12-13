@@ -77,6 +77,7 @@ object OcrEngine {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ENGINE, null)
         )
         Log.i(TAG, "engine=${choice.key} selected")
+        NpuOcr.init(context.applicationContext)
     }
 
     /** The engine the user picked. */
@@ -121,6 +122,14 @@ object OcrEngine {
      */
     suspend fun recognize(bitmap: Bitmap, minConfidence: Float = 0f): OcrResult =
         recognizeAs(choice, bitmap, minConfidence)
+
+    /**
+     * Recognises Chinese text on a picture of the screen: on the NPU when the user turned
+     * that on and it can, otherwise like [recognize]. Only for screens, whose lines are
+     * level: the NPU's reader can't follow the tilted and vertical text a camera sees.
+     */
+    suspend fun recognizeScreen(bitmap: Bitmap): OcrResult =
+        (if (NpuOcr.on) NpuOcr.recognize(bitmap) else null) ?: recognize(bitmap)
 
     /**
      * Recognises with [engine], falling back to ML Kit if that engine cannot read here.

@@ -48,6 +48,9 @@ class Print(val width: Int, private val samples: ByteArray) {
         return changed > counted * 0.004f
     }
 
+    /** The same samples, for [LiveAreas]. */
+    val luma: Luma by lazy { ((width + STEP - 1) / STEP).let { Luma(it, samples.size / it, samples) } }
+
     companion object {
         const val STEP = 16
 
@@ -144,17 +147,37 @@ class ScreenCapture(
     /** What the screen looks like now, or null before the first picture arrives. */
     fun print(): Print? = synchronized(lock) { print ?: latest?.let { Print.of(it) }?.also { print = it } }
 
-    /** A copy of the screen, with its print. */
-    fun snapshot(): Pair<Bitmap, Print>? = synchronized(lock) {
+    /** A copy of the screen, with its print. Only the rows from [top] to [bottom], if given. */
+    fun snapshot(top: Int = 0, bottom: Int = Int.MAX_VALUE): Pair<Bitmap, Print>? = synchronized(lock) {
         val image = latest ?: return null
         val plane = image.planes[0]
+        val first = top.coerceIn(0, image.height - 1); val height = bottom.coerceIn(first + 1, image.height) - first
         // Rows can be padded, so copy the padding too and then cut it off.
-        val padded = Bitmap.createBitmap(plane.rowStride / plane.pixelStride, image.height, Bitmap.Config.ARGB_8888)
-        padded.copyPixelsFromBuffer(plane.buffer.apply { rewind() })
+        val padded = Bitmap.createBitmap(plane.rowStride / plane.pixelStride, height, Bitmap.Config.ARGB_8888)
+        padded.copyPixelsFromBuffer(plane.buffer.apply { rewind(); position(first * plane.rowStride) })
         val bitmap = if (padded.width == image.width) padded
-            else Bitmap.createBitmap(padded, 0, 0, image.width, image.height).also { padded.recycle() }
+            else Bitmap.createBitmap(padded, 0, 0, image.width, height).also { padded.recycle() }
         bitmap to print()!!
     }
+
+    private var glance = ByteArray(0)
+
+    /** Like [look], but only good until the next glance: a whole screen is too much to allocate many times a second. */
+    fun glance(rect: RectF): Picture? = look(rect) { size -> if (glance.size < size) glance = ByteArray(size); glance }
+
+    /** Every pixel in [rect], or null when there is no picture. */
+    fun look(rect: RectF, room: (Int) -> ByteArray = ::ByteArray): Picture? = synchronized(lock) {
+        val image = latest ?: return null
+        val x0 = rect.left.toInt().coerceIn(0, image.width - 1); val x1 = rect.right.toInt().coerceIn(x0 + 1, image.width)
+        val y0 = rect.top.toInt().coerceIn(0, image.height - 1); val y1 = rect.bottom.toInt().coerceIn(y0 + 1, image.height)
+        val plane = image.planes[0]; val step = plane.pixelStride; val w = x1 - x0
+        val buffer = plane.buffer.duplicate(); val out = room(w * step * (y1 - y0))
+        for (y in y0 until y1) { buffer.position(y * plane.rowStride + x0 * step); buffer.get(out, (y - y0) * w * step, w * step) }
+        Picture(x0, y0, w, y1 - y0, out, colour = true)
+    }
+
+    /** Runs [block] with the picture held still, so that everything it takes is of the same one. */
+    fun <R> atOnce(block: () -> R): R = synchronized(lock) { block() }
 
     /** Waits until nothing has moved for [stillMs], but no longer than [maxMs]. */
     suspend fun awaitStill(stillMs: Long, maxMs: Long) {

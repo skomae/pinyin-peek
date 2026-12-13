@@ -2,7 +2,7 @@
 
 Point your camera at Chinese text and see the pinyin and English drawn right over the characters.
 
-- **OCR**: ML Kit Chinese text recognition, bundled in the APK
+- **OCR**: ML Kit Chinese text recognition, bundled in the APK; the floating button can use the phone's NPU instead (below)
 - **Word splitting**: HanLP, with the dictionary splitting anything it doesn't know
 - **Pinyin**: ICU Han-Latin transliterator with tone marks
 - **Word meanings**: CC-CEDICT (125K entries), bundled in the APK
@@ -17,11 +17,15 @@ These are rules for the app. A change that breaks one needs a deliberate decisio
 1. **No engine setting.** The engines answer different questions, so the user gets all of them
    at once: pinyin and a short meaning on each word, every dictionary reading when a word is
    tapped, and the translation of the whole passage in the bottom bar.
-2. **Models download themselves, into permanent storage.** The translation model starts
-   downloading on the app's first launch, before any photo is taken, over any connection, and
-   retries until it succeeds. ML Kit keeps it in the app's `no_backup` directory, never the
-   cache: it survives updates and is removed only by uninstalling or clearing the app's data.
-   Android doesn't let an app run at install time, so first launch is the earliest it can start.
+2. **Models come from the APK first, then download, into permanent storage.** When the build
+   had the translation pack (below), it travels in the APK and `LocalTranslationPack` copies it
+   into ML Kit's own directory on first launch, so nothing is downloaded and reading works with
+   no network at all. Without it the pack downloads on the app's first launch, before any photo
+   is taken, over any connection, and retries until it succeeds. ML Kit keeps it in the app's
+   `no_backup` directory, never the cache: it survives updates and is removed only by
+   uninstalling or clearing the app's data. Android doesn't let an app run at install time, so
+   first launch is the earliest it can land. With neither, labels fall back to dictionary
+   glosses and pinyin, and the floating menu says which of the three is live.
 3. **Every update prewarms.** After an update, `AppUpdatedReceiver` checks that the model is
    present, downloads it if not, and runs every engine once. Install with `scripts/install.sh`,
    which doesn't finish until the app reports `models: ready`.
@@ -43,9 +47,64 @@ These are rules for the app. A change that breaks one needs a deliberate decisio
    and the most believable reading wins. "Next reading" steps through the others.
 9. **The user can level the text.** Two fingers turn the photo as well as zooming it, and the
    recogniser gets the selection exactly as it is turned on screen.
+10. **Pictures need no permission.** They come through Android's photo picker or another app's share
+    menu, so the app never asks to see the photo library, and they work without the camera permission.
+11. **Live labels stay put.** Each block of text on the screen is watched on its own. Its labels go
+    only when that block changes, and only that part is read again, so a moving picture elsewhere
+    costs nothing. A screen that merely slides a few pixels, as some apps do to spare an OLED
+    panel, is not a change and is never read again.
+    After a scroll the labels are moved to where their text went, and only what came into view is read.
 
 Model handling lives in `translation/Models.kt`; camera discovery in `camera/Lenses.kt`;
-the repeated readings and filters in `ocr/Rescan.kt`.
+the repeated readings and filters in `ocr/Rescan.kt`; opening pictures in `camera/Photos.kt`;
+what live mode keeps and reads again in `floating/LiveAreas.kt`, `floating/Picture.kt` and `floating/Scroll.kt`.
+
+## The translation pack on your machine (build notes)
+
+The ML Kit zh→en pack is ~43 MB of model data and **never goes into git**. It lives at
+`models/mlkit-translate/en_zh/`, which `.gitignore` matches; when it is there the build copies
+it into the APK as `assets/mlkit-models/en_zh/`, and when it isn't the build is a normal build
+(the app then downloads the model, or falls back to dictionary glosses).
+
+**Keep a copy of it between builds and checkouts.** ML Kit otherwise downloads it again after
+every install that cleared app data, which is 43 MB and several minutes each time — and on a
+China network Google's model endpoint is unreachable, so a dev without the pack sees dictionary
+glosses instead of real translation. The menu in the floating window says which source is live.
+
+Save it off any device that already has it (a debug build, so `run-as` works):
+
+```bash
+adb -s <serial> exec-out run-as com.pinyinpeek tar -cf - \
+  -C no_backup/com.google.mlkit.translate.models en_zh > en_zh.tar
+```
+
+Restore it into the gitignored path in this checkout:
+
+```bash
+mkdir -p models/mlkit-translate
+tar -xf en_zh.tar -C models/mlkit-translate
+find models/mlkit-translate/en_zh -type f | wc -l    # 35 files, ~43 MB
+```
+
+That is all: the next `./gradlew assembleDebug` packages it and
+`verifyTranslatePack<variant>` fails the build if the APK ends up without it. `git status`
+stays clean either way.
+
+## Reading on the NPU (build notes)
+
+On a Snapdragon 8 Elite Gen 5 (SM8850) the OCR button's card offers **Prefer the NPU**, off by
+default. The floating button then reads the screen with PP-OCRv5 mobile on the NPU, and with the
+engine chosen above it whenever the NPU can't: while it gets ready (about 45 s the first time,
+under a second after that), when its files are damaged, or after the app has closed twice during
+NPU work. The camera and photos stay on ML Kit, which can follow tilted and vertical text.
+
+The models (23 MB) never go into git. `scripts/npu-models/make.sh` fetches and converts them into
+`models/npu/ppocr/`; without them the build works and doesn't offer the switch. With them and the
+NPU libraries the APK grows by about 65 MB.
+
+Measured on an Oppo Find N6 on seven made-up pages, medians of 10: 60-110 ms a page against
+118-225 ms for ML Kit (1.6-2.5 times as fast), 99.7% of characters found against 96.3%, and
+characters placed about 2.7 times closer to where they are.
 
 ## Build and install
 
