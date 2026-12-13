@@ -222,7 +222,7 @@ class LiveAreas<T>(
         }
         val waited = now - pageSince
         if (waited < REPAINT_MS) return null
-        val busy = movedAt.count { it > 0L && now - it < STILL_MS }.toFloat() / base.size
+        val busy = movedAt.count { it > 0L && now - it < PAGE_STILL_MS }.toFloat() / base.size
         // A page rarely has nothing at all moving on it, so it only has to be mostly still.
         if (busy >= PAGE_STILL_SHARE && waited < pageMaxMs) return null
         pageTimedOut = busy >= PAGE_STILL_SHARE
@@ -525,6 +525,8 @@ class LiveAreas<T>(
 
         /** How long a part has to be still before it is read. */
         const val STILL_MS = 300L
+        /** The same for a whole page. Anything still arriving after that is read on its own. */
+        private const val PAGE_STILL_MS = 200L
         private const val STILL_AFTER_SCROLL_MS = 100L
         private const val CARRY_TRIES = 6
         /** Cells that have to move before it is worth finding out whether the page did. */
