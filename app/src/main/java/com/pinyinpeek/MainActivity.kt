@@ -1,6 +1,7 @@
 package com.pinyinpeek
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -37,16 +38,38 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.pinyinpeek.camera.CameraScreen
 import com.pinyinpeek.camera.CameraViewModel
+import com.pinyinpeek.floating.FloatingService
 
 class MainActivity : FragmentActivity() {
     private val cameraVm: CameraViewModel by viewModels()
 
+    override fun onStart() {
+        super.onStart()
+        FloatingService.screensInFront++
+        // Back on after a restart of the phone or of the app.
+        FloatingService.startIfOn(this)
+    }
+
     /** Coming back from another app always starts at the camera, with a way back. */
     override fun onStop() {
         super.onStop()
+        FloatingService.screensInFront--
         // Folding the phone, or just turning the screen off, isn't leaving.
         if (isChangingConfigurations || !getSystemService(PowerManager::class.java).isInteractive) return
         cameraVm.leaveForCamera(::screenThumbnail)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        showFrozenScreen(intent)
+    }
+
+    /** Shows the screen the floating button read, as a photo to select text in. */
+    private fun showFrozenScreen(intent: Intent) {
+        if (intent.action != ACTION_READ_SCREEN) return
+        val app = application as PinyinPeekApp
+        app.frozenScreen?.let(cameraVm::showPhoto)
+        app.frozenScreen = null
     }
 
     private fun screenThumbnail(): Bitmap? = try {
@@ -62,6 +85,8 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Not when Android recreates the screen, which keeps what was open.
+        if (savedInstanceState == null) showFrozenScreen(intent)
         setContent {
             MaterialTheme(
                 colorScheme = PINYIN_PEEK_COLORS,
@@ -70,9 +95,11 @@ class MainActivity : FragmentActivity() {
             }
         }
     }
+
+    companion object { const val ACTION_READ_SCREEN = "com.pinyinpeek.READ_SCREEN" }
 }
 
-private val PINYIN_PEEK_COLORS = darkColorScheme(
+internal val PINYIN_PEEK_COLORS = darkColorScheme(
     primary = Color(0xFF7EF29A),
     onPrimary = Color.Black,
     primaryContainer = Color(0xFF7EF29A).copy(alpha = 0.3f),

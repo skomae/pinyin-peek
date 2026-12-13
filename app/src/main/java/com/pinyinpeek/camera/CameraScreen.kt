@@ -2,11 +2,16 @@ package com.pinyinpeek.camera
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.RectF
+import android.net.Uri
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.ExperimentalZeroShutterLag
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -29,6 +34,7 @@ import androidx.compose.foundation.gestures.calculateRotation
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -36,6 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.LibraryBooks
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Save
@@ -69,6 +76,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pinyinpeek.dictionary.DictionaryScreen
 import com.pinyinpeek.dictionary.DictionaryViewModel
+import com.pinyinpeek.floating.FloatingService
 import com.pinyinpeek.translation.AnnotatedWord
 import com.pinyinpeek.translation.Models
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,6 +87,13 @@ import kotlin.math.sin
 
 private val GLOW = Color(0xFF7EF29A)
 private val CARD_BG = Color(0xDD000000)
+
+/** Lines the translation box always reserves, whatever this reading's translation says. */
+private const val TRANSLATION_LINES = 4
+private val TRANSLATION_LINE_HEIGHT = 20.sp
+
+/** Fixed room for the "Reading 1 of 3" line, so it landing cannot resize the bar. */
+private val READING_STATUS_HEIGHT = 22.dp
 
 @Composable
 fun CameraScreen(
@@ -101,15 +116,45 @@ fun CameraScreen(
         onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
-    if (state.isPreview) {
-        PreviewMode(cameraVm)
-    } else {
-        FrozenMode(state, cameraVm)
+    val activity = LocalContext.current.findActivity()
+    var showEngineSettings by remember {
+        // `am start ... --ez show_ocr_settings true` opens this straight away, for testing.
+        mutableStateOf(activity?.intent?.getBooleanExtra("show_ocr_settings", false) == true)
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        if (state.isPreview) {
+            PreviewMode(cameraVm)
+        } else {
+            FrozenMode(state, cameraVm)
+        }
+        // The engine choice: explicit, remembered, and never switched on the user's behalf.
+        if (!showEngineSettings) {
+            FilledTonalButton(
+                onClick = { showEngineSettings = true },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                // Bottom left: clear of the shutter, the lens picker and the edge panels.
+                modifier = Modifier.align(Alignment.BottomStart).navigationBarsPadding()
+                    .padding(start = 16.dp, bottom = 16.dp).heightIn(min = 40.dp),
+            ) {
+                Text("OCR", fontSize = 12.sp, color = Color.White)
+            }
+        }
+        if (showEngineSettings) OcrEngineSettings(onClose = { showEngineSettings = false })
     }
 }
 
 // ---------- preview ----------
 
+/** The Activity behind a Compose context, which may be wrapped. */
+private fun Context.findActivity(): Activity? {
+    var c: Context? = this
+    while (c is android.content.ContextWrapper) {
+        if (c is Activity) return c
+        c = c.baseContext
+    }
+    return c as? Activity
+}
 @androidx.annotation.OptIn(ExperimentalZeroShutterLag::class)
 @Composable
 private fun PreviewMode(cameraVm: CameraViewModel) {
@@ -220,6 +265,7 @@ private fun PreviewMode(cameraVm: CameraViewModel) {
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 120.dp))
         }
         DictionaryButton(cameraVm, Modifier.align(Alignment.TopEnd))
+        if (!isCapturing) FloatingButtonSwitch(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 72.dp, end = 16.dp))
         val last by cameraVm.lastView.collectAsStateWithLifecycle()
         if (!isCapturing) last?.let {
             GoBackThumbnail(it, onClick = { cameraVm.returnToLastView() }, modifier = Modifier.align(Alignment.TopStart))
@@ -232,6 +278,42 @@ private fun DictionaryButton(cameraVm: CameraViewModel, modifier: Modifier) {
     FilledTonalButton(onClick = { cameraVm.toggleDict() }, modifier = modifier.statusBarsPadding().padding(16.dp)) {
         Icon(Icons.AutoMirrored.Filled.LibraryBooks, "Saved words", tint = Color.White)
     }
+}
+
+/** Turns the floating button on or off, explaining what it does first. */
+@Composable
+private fun FloatingButtonSwitch(modifier: Modifier) {
+    val context = LocalContext.current
+    var on by remember { mutableStateOf(FloatingService.isOn(context)) }
+    var asking by remember { mutableStateOf(false) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        // Android reports no result here, so look at whether it is allowed now.
+        if (Settings.canDrawOverlays(context)) { FloatingService.turnOn(context); on = true }
+    }
+    FilledTonalButton(onClick = { asking = true }, modifier = modifier) {
+        Icon(Icons.Default.Layers, "Floating button", tint = if (on) GLOW else Color.White)
+    }
+    if (!asking) return
+    AlertDialog(
+        onDismissRequest = { asking = false },
+        title = { Text(if (on) "Floating button is on" else "Read Chinese in other apps") },
+        text = {
+            Text(if (on) "Leave Pinyin Peek and tap the button at the edge of the screen."
+                else "A small button floats over other apps. Tap it to read part of the screen, all of it, or to keep labels on as you go. " +
+                    "It needs your OK to show over other apps, and Android asks again before it reads the screen. Nothing it sees is saved or leaves the phone.")
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                asking = false
+                when {
+                    on -> { FloatingService.turnOff(context); on = false }
+                    Settings.canDrawOverlays(context) -> { FloatingService.turnOn(context); on = true }
+                    else -> permission.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + context.packageName)))
+                }
+            }) { Text(if (on) "Turn off" else "Turn on") }
+        },
+        dismissButton = { TextButton(onClick = { asking = false }) { Text(if (on) "Keep on" else "Not now") } },
+    )
 }
 
 /** A small picture of the screen the user left; tapping it goes back there. */
@@ -326,8 +408,12 @@ private fun FrozenMode(state: AppState, cameraVm: CameraViewModel) {
     // Not keyed on state.words: the gesture handler outlives each result and
     // would keep writing to the old state object.
     var selectedWord by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(state.words) { selectedWord = null }
+    // Keyed on the text, not on the words: a second reading of the same area moves
+    // boxes around, and that must not throw away the word the user tapped.
+    LaunchedEffect(state.recognizedText) { selectedWord = null }
     val hasResults = state.recognizedText.isNotEmpty()
+    // An index into a list that has since shrunk points at nothing.
+    val chosen = selectedWord?.takeIf { it in state.words.indices }
     val current by rememberUpdatedState(state)
 
     // Image pixels -> unzoomed view coordinates (ContentScale.Fit)
@@ -378,7 +464,9 @@ private fun FrozenMode(state: AppState, cameraVm: CameraViewModel) {
                     translationX = pan.x; translationY = pan.y
                 },
                 contentScale = ContentScale.Fit,
-                alpha = if (state.isProcessing) 0.45f else if (hasResults) 0.7f else 0.8f)
+                // Dimmed once, when the area is picked: never flashed darker and
+                // lighter for each reading, which reads as the screen twitching.
+                alpha = if (state.hasSelection) 0.7f else 0.8f)
         }
 
         if (isDragging || (state.hasSelection && !hasResults)) {
@@ -395,14 +483,15 @@ private fun FrozenMode(state: AppState, cameraVm: CameraViewModel) {
             }
         }
 
-        // Pinyin over each character, gloss beside each word
-        if (hasResults) {
+        // Pinyin over each character, gloss beside each word. Drawn from whatever
+        // the stabiliser is holding, so it stays put while a reading is in flight.
+        if (state.words.isNotEmpty()) {
             val corner = (Offset(baseX, baseY) * zoom).turned(angle) + pan
             AnnotationOverlay(
                 words = state.words,
                 scale = baseScale * zoom,
                 offsetX = corner.x, offsetY = corner.y, degrees = angle - state.selAngle,
-                selected = selectedWord,
+                selected = chosen,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -494,7 +583,7 @@ private fun FrozenMode(state: AppState, cameraVm: CameraViewModel) {
         if (hasResults) {
             ResultBar(
                 state = state,
-                selected = selectedWord?.let { state.words.getOrNull(it) },
+                selected = chosen?.let { state.words[it] },
                 cameraVm = cameraVm,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
@@ -517,7 +606,7 @@ private fun FrozenMode(state: AppState, cameraVm: CameraViewModel) {
             Row(Modifier.align(Alignment.BottomCenter).padding(16.dp)) {
                 TextButton(onClick = { cameraVm.retake() }) {
                     Icon(Icons.Default.Replay, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp)); Text("Retake", color = Color.White)
+                    Spacer(Modifier.width(4.dp)); Text(if (state.fromCamera) "Retake" else "Camera", color = Color.White)
                 }
             }
         }
@@ -535,18 +624,28 @@ private fun ResultBar(state: AppState, selected: AnnotatedWord?, cameraVm: Camer
     ) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
             val modelStatus by Models.status.collectAsStateWithLifecycle()
-            if (state.translation.isNotEmpty()) {
-                Text(state.translation, fontSize = 15.sp, color = Color.White, lineHeight = 20.sp,
-                    maxLines = if (selected != null) 2 else 8, overflow = TextOverflow.Ellipsis)
-            } else {
-                Text(
-                    when {
-                        !state.isTranslating -> "Couldn't translate the whole passage"
-                        modelStatus == Models.Status.DOWNLOADING -> "Downloading the translation model (about 30 MB, once)…"
-                        modelStatus == Models.Status.WAITING_FOR_NETWORK -> "The translation model downloads once you're online"
-                        else -> "Translating…"
-                    },
-                    fontSize = 13.sp, color = Color(0xFF999999))
+            val density = LocalDensity.current
+            // The translation sits in a box of a fixed number of lines. Its height is a
+            // constant, not the length of the string, so a longer or shorter reading
+            // cannot grow or shrink the bar — the whole screen would shift with it.
+            // Anything longer than the box scrolls.
+            val translationLines = if (selected != null) 2 else TRANSLATION_LINES
+            Box(Modifier.fillMaxWidth().height(with(density) { (TRANSLATION_LINE_HEIGHT * translationLines).toDp() })) {
+                if (state.translation.isNotEmpty()) {
+                    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                        Text(state.translation, fontSize = 15.sp, color = Color.White,
+                            lineHeight = TRANSLATION_LINE_HEIGHT)
+                    }
+                } else {
+                    Text(
+                        when {
+                            !state.isTranslating -> "Couldn't translate the whole passage"
+                            modelStatus == Models.Status.DOWNLOADING -> "Downloading the translation model (about 30 MB, once)…"
+                            modelStatus == Models.Status.WAITING_FOR_NETWORK -> "The translation model downloads once you're online"
+                            else -> "Translating…"
+                        },
+                        fontSize = 13.sp, color = Color(0xFF999999))
+                }
             }
             if (selected != null) {
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Color(0xFF333333))
@@ -562,12 +661,20 @@ private fun ResultBar(state: AppState, selected: AnnotatedWord?, cameraVm: Camer
                 Text("Tap a word for its full definition", fontSize = 12.sp, color = Color(0xFF999999),
                     modifier = Modifier.padding(top = 4.dp))
             }
-            if (state.readings.isNotEmpty()) {
-                Text(if (state.readings.size == 1) "Every scan read the same text"
-                    else "Reading ${state.readingIndex + 1} of ${state.readings.size}. Looks wrong? Try the next one.",
-                    fontSize = 12.sp, color = GLOW, modifier = Modifier.padding(top = 4.dp))
+            // Reserved to a fixed height like the translation: the comparison result
+            // lands a moment after the first reading, and must not resize the bar when
+            // it does, nor when its own wording gets longer.
+            Box(Modifier.fillMaxWidth().height(READING_STATUS_HEIGHT)) {
+                if (state.readings.isNotEmpty()) {
+                    Text(if (state.readings.size == 1) "Every scan read the same text"
+                        else "Reading ${state.readingIndex + 1} of ${state.readings.size}. Looks wrong? Try the next one.",
+                        fontSize = 12.sp, lineHeight = 16.sp, color = GLOW, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+                }
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            // One row that scrolls sideways: the buttons never wrap onto a second line,
+            // so the bar is the same height whatever word is being looked at.
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                 TextButton(onClick = { cameraVm.nextReading() }, enabled = state.readings.size > 1) {
                     Text("Next reading", fontSize = 12.sp)
                 }
@@ -582,7 +689,7 @@ private fun ResultBar(state: AppState, selected: AnnotatedWord?, cameraVm: Camer
                     Text("Reselect", fontSize = 12.sp, color = Color(0xFFBBBBBB))
                 }
                 TextButton(onClick = { cameraVm.retake() }) {
-                    Text("Retake", fontSize = 12.sp, color = Color(0xFF888888))
+                    Text(if (state.fromCamera) "Retake" else "Camera", fontSize = 12.sp, color = Color(0xFF888888))
                 }
             }
         }

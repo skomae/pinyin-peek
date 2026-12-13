@@ -1,0 +1,6 @@
+<!-- Corners of a frame around a line of text. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FF7EF29A"
+        android:pathData="M2,2h7v2.2H4.2V9H2zM15,2h7v7h-2.2V4.2H15zM2,15h2.2v4.8H9V22H2zM19.8,15H22v7h-7v-2.2h4.8zM7,8h10v2.2H7zM7,13.2h10v2.2H7z" />
+</vector>

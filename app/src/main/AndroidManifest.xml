@@ -5,9 +5,30 @@
 
     <uses-permission android:name="android.permission.CAMERA" />
 
+    <!-- For the optional floating button, which is off until the user turns it on. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+
     <!-- Lets the app see that Pleco is installed. -->
     <queries>
         <package android:name="com.pleco.chinesesystem" />
+
+        <!-- ColorOS OCR. The app asks these packages whether they offer OCR; on phones
+             without them the answers are just "not installed". -->
+        <package android:name="com.coloros.ocrservice" />
+        <package android:name="com.oplus.aiunit" />
+        <package android:name="com.coloros.ocrscanner" />
+        <intent>
+            <action android:name="coloros.intent.action.OCR_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="oplus.intent.action.OCR_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="oplus.intent.action.AIUNIT_OCR_SERVICE" />
+        </intent>
     </queries>
 
     <application
@@ -27,6 +48,22 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".floating.ScreenCaptureActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <service
+            android:name=".floating.FloatingService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse|mediaProjection">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="A button the user turns on, shown over other apps to read Chinese text on the screen" />
+        </service>
 
         <receiver
             android:name=".AppUpdatedReceiver"
