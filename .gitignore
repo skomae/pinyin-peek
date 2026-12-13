@@ -25,3 +25,6 @@ captures/
 # never committed. Keep your copy between checkouts; see "The translation pack on your
 # machine" in README.md for the two commands that save and restore it.
 models/mlkit-translate/
+
+# Text reading models for the NPU, made by scripts/npu-models/make.sh.
+models/npu/

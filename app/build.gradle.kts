@@ -45,6 +45,19 @@ android {
     buildFeatures {
         compose = true
     }
+
+    // Text reading models for the NPU (scripts/npu-models/make.sh). Gitignored: without
+    // them the app builds the same and reads with ML Kit.
+    sourceSets["main"].assets.srcDir(rootProject.file("models/npu"))
+    androidResources { noCompress += listOf("onnx", "ppocr/weights.bin") }
+
+    packaging.jniLibs {
+        // The NPU opens its half of Qualcomm's library as a file, so it has to be unpacked.
+        useLegacyPackaging = true
+        // Only the NPU generation NpuGate lets through, and none of the other backends.
+        excludes += listOf("V68", "V69", "V73", "V75", "V79").flatMap { listOf("**/libQnnHtp${it}Skel.so", "**/libQnnHtp${it}Stub.so") }
+        excludes += listOf("**/libQnnGpu*.so", "**/libQnnCpu.so", "**/libQnnDsp*.so")
+    }
 }
 
 dependencies {
@@ -68,6 +81,8 @@ dependencies {
     // Same as VoicePad: com.google.mlkit:translate:17.0.3 + language-id:17.0.6
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     implementation("com.google.mlkit:translate:17.0.3")
+    // Reading text on a Snapdragon's NPU (ocr/NpuOcr.kt)
+    implementation("com.microsoft.onnxruntime:onnxruntime-android-qnn:1.29.0")
     implementation("com.google.mlkit:language-id:17.0.6")
 
     // Room for dictionary storage

@@ -48,6 +48,15 @@ internal object OcrSelfTest {
                     (box?.let { " first box=${it.left.toInt()},${it.top.toInt()},${it.right.toInt()},${it.bottom.toInt()}" } ?: ""))
             }
         }
+        if (NpuOcr.on) {
+            NpuOcr.prepare()
+            repeat(5) {
+                val started = SystemClock.elapsedRealtime()
+                val result = NpuOcr.recognize(bitmap)
+                Log.i(TAG, "engine=npu in ${SystemClock.elapsedRealtime() - started}ms, " +
+                    if (result == null) "fell back: ${NpuOcr.status}" else "${result.lines.size} line(s), text=\"${result.text}\"")
+            }
+        }
         bitmap.recycle()
     }
 }

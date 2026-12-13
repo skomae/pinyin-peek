@@ -39,6 +39,9 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.PinyinPeek">
 
+        <!-- How Qualcomm's library reaches the NPU. Phones without one don't have it. -->
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

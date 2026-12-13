@@ -45,7 +45,7 @@ private fun OcrLine.isChinese() = text.any { it.isHan() } && !ICON_AND_COUNT.mat
 
 /** Reads every line that has Chinese in it. One look only: speed matters more here. */
 suspend fun readScreen(screen: Bitmap, annotator: WordAnnotator): ScreenText {
-    val lines = OcrEngine.recognize(screen).lines.filter { it.isChinese() }
+    val lines = OcrEngine.recognizeScreen(screen).lines.filter { it.isChinese() }
     val words = annotator.annotate(lines).filter { w -> w.text.any { it.isHan() } }
     return ScreenText(words, groupLines(lines))
 }
@@ -55,7 +55,7 @@ suspend fun readScreen(screen: Bitmap, annotator: WordAnnotator): ScreenText {
  * that [wants] accepts. Every block comes back on its own, with the words in it.
  */
 suspend fun readPart(part: Bitmap, top: Float, annotator: WordAnnotator, wants: (RectF) -> Boolean): List<ScreenText> {
-    val lines = OcrEngine.recognize(part).lines.filter { it.isChinese() }
+    val lines = OcrEngine.recognizeScreen(part).lines.filter { it.isChinese() }
         .map { l -> if (top == 0f) l else OcrLine(l.chars.map { c -> c.copy(box = RectF(c.box).apply { offset(0f, top) }) }) }
         .filter { wants(it.box) }
     val words = annotator.annotate(lines).filter { w -> w.text.any { it.isHan() } }
