@@ -16,7 +16,7 @@ import kotlin.math.sqrt
 class Picture(
     val left: Int, val top: Int, val width: Int, val height: Int,
     /** One byte of brightness per pixel, or the four of its colour when [colour]. */
-    val pixels: ByteArray, private val colour: Boolean = false,
+    val pixels: ByteArray, internal val colour: Boolean = false,
 ) {
 
     /**

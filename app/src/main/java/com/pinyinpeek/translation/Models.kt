@@ -221,17 +221,22 @@ object Models {
         false
     }
 
-    private suspend fun warmBundled(context: Context) {
-        try {
-            (context.applicationContext as PinyinPeekApp).dictionary.lookup("你好")
-            HanLP.segment("你好世界")
-            HanLP.convertToSimplifiedChinese("漢")
-            PinyinConverter.toPinyinChars("你好")
-            OcrEngine.warmUp()
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            Log.w(TAG, "models: warm-up failed", e)
+    /** Side by side: none needs another, and the first reading needs them all. */
+    private suspend fun warmBundled(context: Context) = coroutineScope {
+        val start = SystemClock.elapsedRealtime()
+        fun warm(what: String, work: suspend () -> Unit) = launch(Dispatchers.Default) {
+            try {
+                work()
+                Log.d(TAG, "models: $what warm after ${SystemClock.elapsedRealtime() - start}ms")
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Log.w(TAG, "models: warming up $what failed", e)
+            }
         }
+        warm("ocr") { OcrEngine.warmUp() }
+        warm("pinyin") { PinyinConverter.toPinyinChars("你好") }
+        warm("words") { HanLP.segment("你好世界"); HanLP.convertToSimplifiedChinese("漢") }
+        warm("dictionary") { (context.applicationContext as PinyinPeekApp).dictionary.lookup("你好") }
     }
 }
 

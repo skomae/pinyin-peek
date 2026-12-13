@@ -355,6 +355,7 @@ class FloatingService : Service() {
         liveLabels = emptyList()
         labelWindow.show(touchable = false)
         capture.resume()
+        val tooks = ArrayList<Long>()
         while (true) {
             val print = capture.print()
             if (print != null) {
@@ -365,6 +366,12 @@ class FloatingService : Service() {
                     Triple(areas.step(print.luma, own, t), areas.shown, SystemClock.elapsedRealtime() - began)
                 }
                 if (took > 30) Log.d("PinyinPeek", "live: deciding took ${took}ms")
+                tooks += took
+                if (tooks.size == 200) {
+                    tooks.sort()
+                    Log.d("PinyinPeek", "live: 200 steps, deciding median ${tooks[100]}ms, p90 ${tooks[180]}ms, most ${tooks[199]}ms")
+                    tooks.clear()
+                }
                 showLive(shown)
                 if (read != null) launch { reading++; try { readLive(capture, read) } finally { reading-- } }
             }

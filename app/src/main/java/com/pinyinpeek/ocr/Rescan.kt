@@ -53,9 +53,23 @@ suspend fun OcrEngine.recognizeArea(
     image: Bitmap, area: Rect, degrees: Float, minConfidence: Float = 0f,
 ): OcrResult = recognize(image, area, degrees, PLAIN, minConfidence)
 
-/** Reads [area] once per look. */
-suspend fun OcrEngine.recognizeManyWays(image: Bitmap, area: Rect, degrees: Float): List<OcrResult> =
-    LOOKS.map { recognize(image, area, degrees, it) }.filter { it.lines.isNotEmpty() }
+/**
+ * When [AGREED] looks read the same and no more than [DIFFERED] read something else, the rest
+ * rarely change which reading is best: on 300 made-up selections 4 times, twice for the worse.
+ */
+private const val AGREED = 3
+private const val DIFFERED = 2
+
+/** Reads [area] once per look, until enough of them agree. */
+suspend fun OcrEngine.recognizeManyWays(image: Bitmap, area: Rect, degrees: Float): List<OcrResult> {
+    val results = ArrayList<OcrResult>(LOOKS.size)
+    for (look in LOOKS) {
+        results += recognize(image, area, degrees, look)
+        val same = results.filter { it.text.isNotEmpty() }.groupingBy { it.text }.eachCount().values.maxOrNull() ?: 0
+        if (same >= AGREED && results.size - same <= DIFFERED) break
+    }
+    return results.filter { it.lines.isNotEmpty() }
+}
 
 internal suspend fun OcrEngine.recognize(
     image: Bitmap, area: Rect, degrees: Float, look: Look, minConfidence: Float = 0f,

@@ -121,6 +121,8 @@ class LiveAreas<T>(
     private var pageTimedOut = false
     private var carry: Carry<T>? = null
     private var carryTries = 0
+    /** The last screen the labels couldn't be put back on. Trying it again gives the same answer. */
+    private var triedOn: Luma? = null
     /** How far the page had gone when last looked at. The same twice means that it rests. */
     private var lastWent: Int? = null
     private var carriedAt = 0L
@@ -209,18 +211,18 @@ class LiveAreas<T>(
         if (old != null && now > pageSince) {
             val still = moving < PAGE_STILL_SHARE
             if (!still) carryTries = 0
-            if (carryTries < CARRY_TRIES) look(everything())?.let { picture ->
+            if (carryTries < CARRY_TRIES && cur !== triedOn) look(everything())?.let { picture ->
                 val dy = old.scroll.distance(picture)
                 // A video on the page never rests, but the page under it does.
                 val rests = still || dy != null && dy == lastWent
                 lastWent = dy
                 if (still) carryTries++
-                if (rests && placeCarried(picture, dy ?: 0, cur, now)) return null
+                if (rests) { if (placeCarried(picture, dy ?: 0, cur, now)) return null; triedOn = cur }
             }
         }
         val waited = now - pageSince
         if (waited < REPAINT_MS) return null
-        val busy = movedAt.count { it > 0L && now - it < STILL_MS }.toFloat() / base.size
+        val busy = movedAt.count { it > 0L && now - it < PAGE_STILL_MS }.toFloat() / base.size
         // A page rarely has nothing at all moving on it, so it only has to be mostly still.
         if (busy >= PAGE_STILL_SHARE && waited < pageMaxMs) return null
         pageTimedOut = busy >= PAGE_STILL_SHARE
@@ -233,7 +235,7 @@ class LiveAreas<T>(
         if (!page && bare != null && shown.isNotEmpty()) {
             val known = BooleanArray(base.size) { base[it] != UNKNOWN }
             for (a in list) if (a.hidden) eachCell(a.found.label) { known[it] = false }
-            carry = Carry(shown, Scroll(bare), known); carryTries = 0; lastWent = null
+            carry = Carry(shown, Scroll(bare), known); carryTries = 0; triedOn = null; lastWent = null
         }
         page = true; pageSince = now; reading = null
         list = emptyList(); shown = emptyList(); repaints = emptyList()
@@ -523,6 +525,8 @@ class LiveAreas<T>(
 
         /** How long a part has to be still before it is read. */
         const val STILL_MS = 300L
+        /** The same for a whole page. Anything still arriving after that is read on its own. */
+        private const val PAGE_STILL_MS = 200L
         private const val STILL_AFTER_SCROLL_MS = 100L
         private const val CARRY_TRIES = 6
         /** Cells that have to move before it is worth finding out whether the page did. */
