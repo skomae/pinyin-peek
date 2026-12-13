@@ -106,12 +106,20 @@ Measured on an Oppo Find N6 on seven made-up pages, medians of 10: 60-110 ms a p
 118-225 ms for ML Kit (1.6-2.5 times as fast), 99.7% of characters found against 96.3%, and
 characters placed about 2.7 times closer to where they are.
 
+## Speed
+
+While the photo screen re-reads a selection, `Boost` asks Android for higher clock speeds
+(a performance hint session, Android 12 and later). It is closed the moment the readings are in,
+so nothing is held while the app rests or Live watches a still screen.
+`ocr/OcrBench.kt` times reading with and without it.
+
 ## Build and install
 
 Needs the Android SDK and JDK 21 (Gradle 8.14 fails on JDK 27). From the repository root:
 
 ```bash
 scripts/install.sh            # or: scripts/install.sh <adb-serial>
+scripts/install.sh --release  # for using the app: photo filters run about 20 times as fast
 ```
 
 To build only:
