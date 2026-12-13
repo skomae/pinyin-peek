@@ -27,6 +27,7 @@ import com.pinyinpeek.translation.AnnotatedWord
 import com.pinyinpeek.translation.Models
 import com.pinyinpeek.translation.TranslationMemory
 import com.pinyinpeek.translation.WordAnnotator
+import com.pinyinpeek.Boost
 import com.pinyinpeek.PinyinPeekApp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -190,7 +191,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 pinFor(first)
                 if (first.text.isNotBlank()) show(first)
                 val t1 = android.os.SystemClock.elapsedRealtime()
-                val readings = withContext(Dispatchers.Default) {
+                // Only these are worth a boost: one look is over before the phone has sped up.
+                val readings = Boost.during {
                     val all = OcrEngine.recognizeManyWays(bmp, rect, degrees) + first
                     rankReadings(all.filter { it.text.isNotBlank() }, annotator::wordShare)
                 }
