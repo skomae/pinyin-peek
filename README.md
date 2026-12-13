@@ -17,11 +17,15 @@ These are rules for the app. A change that breaks one needs a deliberate decisio
 1. **No engine setting.** The engines answer different questions, so the user gets all of them
    at once: pinyin and a short meaning on each word, every dictionary reading when a word is
    tapped, and the translation of the whole passage in the bottom bar.
-2. **Models download themselves, into permanent storage.** The translation model starts
-   downloading on the app's first launch, before any photo is taken, over any connection, and
-   retries until it succeeds. ML Kit keeps it in the app's `no_backup` directory, never the
-   cache: it survives updates and is removed only by uninstalling or clearing the app's data.
-   Android doesn't let an app run at install time, so first launch is the earliest it can start.
+2. **Models come from the APK first, then download, into permanent storage.** When the build
+   had the translation pack (below), it travels in the APK and `LocalTranslationPack` copies it
+   into ML Kit's own directory on first launch, so nothing is downloaded and reading works with
+   no network at all. Without it the pack downloads on the app's first launch, before any photo
+   is taken, over any connection, and retries until it succeeds. ML Kit keeps it in the app's
+   `no_backup` directory, never the cache: it survives updates and is removed only by
+   uninstalling or clearing the app's data. Android doesn't let an app run at install time, so
+   first launch is the earliest it can land. With neither, labels fall back to dictionary
+   glosses and pinyin, and the floating menu says which of the three is live.
 3. **Every update prewarms.** After an update, `AppUpdatedReceiver` checks that the model is
    present, downloads it if not, and runs every engine once. Install with `scripts/install.sh`,
    which doesn't finish until the app reports `models: ready`.
@@ -46,6 +50,37 @@ These are rules for the app. A change that breaks one needs a deliberate decisio
 
 Model handling lives in `translation/Models.kt`; camera discovery in `camera/Lenses.kt`;
 the repeated readings and filters in `ocr/Rescan.kt`.
+
+## The translation pack on your machine (build notes)
+
+The ML Kit zh→en pack is ~43 MB of model data and **never goes into git**. It lives at
+`models/mlkit-translate/en_zh/`, which `.gitignore` matches; when it is there the build copies
+it into the APK as `assets/mlkit-models/en_zh/`, and when it isn't the build is a normal build
+(the app then downloads the model, or falls back to dictionary glosses).
+
+**Keep a copy of it between builds and checkouts.** ML Kit otherwise downloads it again after
+every install that cleared app data, which is 43 MB and several minutes each time — and on a
+China network Google's model endpoint is unreachable, so a dev without the pack sees dictionary
+glosses instead of real translation. The menu in the floating window says which source is live.
+
+Save it off any device that already has it (a debug build, so `run-as` works):
+
+```bash
+adb -s <serial> exec-out run-as com.pinyinpeek tar -cf - \
+  -C no_backup/com.google.mlkit.translate.models en_zh > en_zh.tar
+```
+
+Restore it into the gitignored path in this checkout:
+
+```bash
+mkdir -p models/mlkit-translate
+tar -xf en_zh.tar -C models/mlkit-translate
+find models/mlkit-translate/en_zh -type f | wc -l    # 35 files, ~43 MB
+```
+
+That is all: the next `./gradlew assembleDebug` packages it and
+`verifyTranslatePack<variant>` fails the build if the APK ends up without it. `git status`
+stays clean either way.
 
 ## Build and install
 

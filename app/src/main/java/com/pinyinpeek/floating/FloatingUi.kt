@@ -48,7 +48,7 @@ enum class Style { PINYIN, ENGLISH }
 /** The choices next to the floating button. */
 @Composable
 fun FloatingMenu(
-    style: Style, notice: String?, buttonX: Float, buttonY: Float, reading: Boolean,
+    style: Style, notice: String?, noticeWarn: Boolean, buttonX: Float, buttonY: Float, reading: Boolean,
     onStyle: (Style) -> Unit, onSelect: () -> Unit, onScreen: () -> Unit, onLive: () -> Unit,
     onOpenApp: () -> Unit, onStopReading: () -> Unit, onTurnOff: () -> Unit, onDismiss: () -> Unit,
 ) {
@@ -74,9 +74,12 @@ fun FloatingMenu(
                     FilterChip(style == Style.PINYIN, { onStyle(Style.PINYIN) }, { Text("Pinyin + words") })
                     FilterChip(style == Style.ENGLISH, { onStyle(Style.ENGLISH) }, { Text("English") })
                 }
-                // Said once, in words: English stays chosen, and what is drawn below is a stand-in.
-                // No toast, no banner over the screen, nothing to dismiss.
-                if (notice != null) Text(notice, fontSize = 12.sp, color = Color(0xFFFFC97A),
+                // Said once, in words: which translation source is live, and — when there is
+                // no model — that English stays chosen while a stand-in is drawn. Amber for a
+                // stand-in, grey for a plain report of what is working. No toast, no banner
+                // over the screen, nothing to dismiss.
+                if (notice != null) Text(notice, fontSize = 12.sp,
+                    color = if (noticeWarn) Color(0xFFFFC97A) else Color(0xFFA9B3AB),
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp))
                 HorizontalDivider(color = Color(0xFF333B35))
                 MenuItem(Icons.Default.PhotoCamera, "Open Pinyin Peek", null, onOpenApp)

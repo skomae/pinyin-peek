@@ -35,24 +35,72 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * Downloads and warms everything the app needs to read Chinese. See "Doctrine"
+ * Loads and warms everything the app needs to read Chinese. See "Doctrine"
  * in the README.
+ *
+ * The translation model is wanted in this order, and the last is never a mode change —
+ * it is what the labels fall back to when nothing else answers:
+ *
+ *  1. a pack carried in this APK ([LocalTranslationPack]): no network at all;
+ *  2. ML Kit's own download, when the network reaches Google;
+ *  3. nothing: dictionary glosses and pinyin, decided in `EnglishAvailability`.
+ *
+ * [source] says which of the three is live, so the floating menu can say it in plain words.
  *
  * ML Kit stores the translation model in the app's no-backup directory: it is
  * not a cache, survives updates, and goes only on uninstall or clear-data.
  */
 object Models {
 
-    enum class Status { CHECKING, DOWNLOADING, READY, WAITING_FOR_NETWORK }
+    private const val TAG = "PinyinPeek"
+
+    /** How long a download is given before it is given up on for this run. */
+    private const val READY_TIMEOUT_MS = 45_000L
+
+    /** How long loading a pack that is already on disk may take. */
+    private const val LOAD_TIMEOUT_MS = 30_000L
+
+    enum class Status {
+        CHECKING,
+        DOWNLOADING,
+        READY,
+        WAITING_FOR_NETWORK,
+        /** A pack is on disk but won't load, and downloading it again didn't help either. */
+        UNAVAILABLE,
+    }
+
+    /** Where the model that is answering came from. */
+    enum class Source {
+        /** Copied out of this APK. Getting it involved no network. */
+        BUNDLED,
+
+        /** ML Kit downloaded it. */
+        DOWNLOADED,
+
+        /** No model is loaded. */
+        NONE,
+    }
 
     private val _status = MutableStateFlow(Status.CHECKING)
     /** State of the translation model. Everything else ships inside the APK. */
     val status = _status.asStateFlow()
+
+    private val _source = MutableStateFlow(Source.NONE)
+    /** Which of the three is live. Set only once it has been proven to answer. */
+    val source = _source.asStateFlow()
+
+    /** The menu's words for the live source, or null when there is no model. */
+    fun sourcePhrase(): String? = when (_source.value) {
+        Source.BUNDLED -> "the bundled model"
+        Source.DOWNLOADED -> "the downloaded model"
+        Source.NONE -> null
+    }
 
     private val mutex = Mutex()
 
@@ -66,45 +114,110 @@ object Models {
         )
     }
 
-    /** Translates a whole passage, first waiting for the model if necessary. */
+    /**
+     * Translates a whole passage, first waiting for the model if necessary — but only
+     * for [READY_TIMEOUT_MS]. A model that never arrives must not leave the caller
+     * waiting forever: it gets "" and the labels fall back.
+     */
     suspend fun translate(chinese: String): String {
         if (chinese.isBlank()) return ""
-        status.first { it == Status.READY }
+        if (!awaitReady()) return ""
         return withTimeout(10_000L) { translator.translate(chinese.trim()).await() }
     }
 
+    /** Waits for [status] to settle, at most [READY_TIMEOUT_MS]. */
+    private suspend fun awaitReady(): Boolean {
+        if (_status.value == Status.READY) return true
+        val settled = withTimeoutOrNull(READY_TIMEOUT_MS) {
+            status.first { it == Status.READY || it == Status.UNAVAILABLE }
+        }
+        if (settled == Status.READY) return true
+        // Only claim "unavailable" when nothing is actually in progress; a download
+        // that is merely slow keeps its own status.
+        if (_status.value == Status.CHECKING) _status.value = Status.UNAVAILABLE
+        Log.w(TAG, "models: translation not available after ${READY_TIMEOUT_MS}ms (status=${settled ?: _status.value})")
+        return false
+    }
+
     /**
-     * Downloads the translation model if missing, then runs each engine once.
-     * Safe to call repeatedly. Returns false if the model couldn't be fetched.
+     * Makes the translator usable, in the order above, then runs each engine once.
+     * Safe to call repeatedly, and cheap on every launch after the first: putting the
+     * pack in place is a marker check, and a warm translator short-circuits.
      */
     suspend fun prepare(context: Context): Boolean = mutex.withLock {
         if (_status.value == Status.READY) return true
         val start = SystemClock.elapsedRealtime()
+        // The pack has to be on disk before the translator is touched, so this runs
+        // first, outside any timeout: the copy is local and must not be rushed.
+        val bundled = LocalTranslationPack.ensure(context)
         coroutineScope {
             launch(Dispatchers.Default) { warmBundled(context) }
-            prepareTranslator()
+            prepareTranslator(bundled)
         }.also { ok ->
-            Log.d("PinyinPeek", "models: ${if (ok) "ready" else "NOT ready"} after ${SystemClock.elapsedRealtime() - start}ms")
+            Log.d(TAG, "models: ${if (ok) "ready" else "NOT ready"} after ${SystemClock.elapsedRealtime() - start}ms " +
+                "(status=${_status.value}, source=${_source.value})")
         }
     }
 
-    private suspend fun prepareTranslator(): Boolean = try {
-        val model = TranslateRemoteModel.Builder(TranslateLanguage.CHINESE).build()
-        if (!RemoteModelManager.getInstance().isModelDownloaded(model).await()) {
-            Log.d("PinyinPeek", "models: downloading translation model")
-            _status.value = Status.DOWNLOADING
+    private suspend fun prepareTranslator(bundled: Boolean): Boolean {
+        if (bundled) {
+            // The pack is already where ML Kit reads it, so this loads it from disk and
+            // never touches the network.
+            if (probe("bundled pack, loaded from disk")) {
+                _source.value = Source.BUNDLED
+                return true
+            }
+            // Only a pack ML Kit refuses on its own is worth a download attempt.
+            Log.d(TAG, "models: bundled pack did not load; trying ML Kit's download path")
+            if (download()) {
+                _source.value = Source.DOWNLOADED
+                return true
+            }
+            // A pack on disk that won't load is not fixed by retrying, and the network
+            // didn't either: say so and stop.
+            _source.value = Source.NONE
+            _status.value = Status.UNAVAILABLE
+            return false
         }
-        // No Wi-Fi condition: it is ~30 MB, once, and the app is incomplete without it.
-        withTimeout(TimeUnit.MINUTES.toMillis(9)) {
-            translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
+        if (download()) {
+            _source.value = Source.DOWNLOADED
+            return true
         }
-        withTimeout(30_000L) { translator.translate("你好").await() }
+        _source.value = Source.NONE
+        _status.value = Status.WAITING_FOR_NETWORK
+        return false
+    }
+
+    /** Loads the model as it sits on disk. No download call, so nothing reaches the network. */
+    private suspend fun probe(what: String): Boolean = try {
+        withTimeout(LOAD_TIMEOUT_MS) { translator.translate("你好").await() }
         _status.value = Status.READY
+        Log.d(TAG, "models: translator ready ($what)")
         true
     } catch (e: Exception) {
         if (e is CancellationException && e !is TimeoutCancellationException) throw e
-        Log.w("PinyinPeek", "models: translation model unavailable: ${e.message}")
-        _status.value = Status.WAITING_FOR_NETWORK
+        Log.w(TAG, "models: $what failed: ${e.message}")
+        false
+    }
+
+    /** ML Kit's own path: fetch the model, then load it. Bounded by [READY_TIMEOUT_MS]. */
+    private suspend fun download(): Boolean = try {
+        val model = TranslateRemoteModel.Builder(TranslateLanguage.CHINESE).build()
+        if (!RemoteModelManager.getInstance().isModelDownloaded(model).await()) {
+            Log.d(TAG, "models: downloading the translation model")
+            _status.value = Status.DOWNLOADING
+        }
+        // No Wi-Fi condition: it is a one-off, and the app is incomplete without it.
+        withTimeout(READY_TIMEOUT_MS) {
+            translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
+        }
+        withTimeout(LOAD_TIMEOUT_MS) { translator.translate("你好").await() }
+        _status.value = Status.READY
+        Log.d(TAG, "models: translator ready (downloaded)")
+        true
+    } catch (e: Exception) {
+        if (e is CancellationException && e !is TimeoutCancellationException) throw e
+        Log.w(TAG, "models: translation model unavailable: ${e.message}")
         false
     }
 
@@ -117,7 +230,7 @@ object Models {
             OcrEngine.warmUp()
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            Log.w("PinyinPeek", "models: warm-up failed", e)
+            Log.w(TAG, "models: warm-up failed", e)
         }
     }
 }
@@ -126,7 +239,15 @@ object Models {
 class PrepareModelsWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result = withContext(Dispatchers.Default) {
-        if (Models.prepare(applicationContext)) Result.success() else Result.retry()
+        when {
+            Models.prepare(applicationContext) -> Result.success()
+            // A pack that is on disk but won't load cannot be fixed by retrying.
+            Models.status.value == Models.Status.UNAVAILABLE -> {
+                Log.w("PinyinPeek", "models: bundled translation pack unusable, not retrying")
+                Result.failure()
+            }
+            else -> Result.retry()
+        }
     }
 
     companion object {
