@@ -264,8 +264,9 @@ private fun PreviewMode(cameraVm: CameraViewModel) {
         ) { Icon(Icons.Default.PhotoCamera, "Capture", modifier = Modifier.fillMaxSize().padding(8.dp)) }
         if (!isCapturing) {
             val pickPhoto = rememberPhotoPicker(cameraVm)
+            // Right of the shutter: on a 360 dp wide phone the left side is taken by the OCR button.
             FilledTonalIconButton(onClick = pickPhoto,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 40.dp).offset(x = (-96).dp).size(56.dp)
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 40.dp).offset(x = 96.dp).size(56.dp)
             ) { Icon(Icons.Default.PhotoLibrary, "Open a photo", tint = Color.White) }
         }
         if (isCapturing) CircularProgressIndicator(Modifier.align(Alignment.Center), color = GLOW)
