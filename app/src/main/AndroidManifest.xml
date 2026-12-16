@@ -15,6 +15,12 @@
     <queries>
         <package android:name="com.pleco.chinesesystem" />
 
+        <!-- The phone's voice engines (tts/Tts.kt). Android 11 and later hide services from
+             apps that don't ask for them, so without this every engine looks uninstalled. -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+
         <!-- ColorOS OCR. The app asks these packages whether they offer OCR; on phones
              without them the answers are just "not installed". -->
         <package android:name="com.coloros.ocrservice" />

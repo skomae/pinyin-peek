@@ -14,6 +14,7 @@ import com.pinyinpeek.ocr.OcrSelfTest
 import com.pinyinpeek.translation.DictionaryEngine
 import com.pinyinpeek.translation.Models
 import com.pinyinpeek.translation.PrepareModelsWorker
+import com.pinyinpeek.tts.Tts
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -36,6 +37,8 @@ class PinyinPeekApp : Application() {
         super.onCreate()
         OcrEngine.init(this)
         Boost.init(this)
+        // Only the application for now: the voice engine binds on the first tap, not every start.
+        Tts.init(this)
         // Every process start, which includes the first launch after install.
         scope.launch {
             if (!Models.prepare(this@PinyinPeekApp)) PrepareModelsWorker.enqueue(this@PinyinPeekApp, needsNetwork = true)
