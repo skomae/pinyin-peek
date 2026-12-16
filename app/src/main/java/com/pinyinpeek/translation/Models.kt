@@ -128,14 +128,18 @@ object Models {
     /** Waits for [status] to settle, at most [READY_TIMEOUT_MS]. */
     private suspend fun awaitReady(): Boolean {
         if (_status.value == Status.READY) return true
+        // WAITING_FOR_NETWORK is settled too: no download is in flight, so waiting out
+        // the timeout would only stall the caller; the worker still retries in the background.
         val settled = withTimeoutOrNull(READY_TIMEOUT_MS) {
-            status.first { it == Status.READY || it == Status.UNAVAILABLE }
+            status.first {
+                it == Status.READY || it == Status.UNAVAILABLE || it == Status.WAITING_FOR_NETWORK
+            }
         }
         if (settled == Status.READY) return true
         // Only claim "unavailable" when nothing is actually in progress; a download
         // that is merely slow keeps its own status.
         if (_status.value == Status.CHECKING) _status.value = Status.UNAVAILABLE
-        Log.w(TAG, "models: translation not available after ${READY_TIMEOUT_MS}ms (status=${settled ?: _status.value})")
+        Log.w(TAG, "models: translation not available (status=${settled ?: _status.value})")
         return false
     }
 
