@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -81,6 +82,7 @@ import com.pinyinpeek.dictionary.DictionaryViewModel
 import com.pinyinpeek.floating.FloatingService
 import com.pinyinpeek.translation.AnnotatedWord
 import com.pinyinpeek.translation.Models
+import com.pinyinpeek.tts.Tts
 import androidx.compose.ui.text.style.TextOverflow
 import kotlin.math.abs
 import kotlin.math.cos
@@ -655,29 +657,59 @@ private fun ResultBar(
             val translationLines = if (selected != null) 2 else TRANSLATION_LINES
             Box(Modifier.fillMaxWidth().height(with(density) { (TRANSLATION_LINE_HEIGHT * translationLines).toDp() })) {
                 if (state.translation.isNotEmpty()) {
-                    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                        Text(state.translation, fontSize = 15.sp, color = Color.White,
-                            lineHeight = TRANSLATION_LINE_HEIGHT)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                            Text(state.translation, fontSize = 15.sp, color = Color.White,
+                                lineHeight = TRANSLATION_LINE_HEIGHT)
+                        }
+                        SpeakIcon("translation", state.translation, chinese = false,
+                            modifier = Modifier.padding(start = 4.dp, top = 2.dp))
                     }
                 } else {
-                    Text(
-                        when {
-                            !state.isTranslating -> "Couldn't translate the whole passage"
-                            modelStatus == Models.Status.DOWNLOADING -> "Downloading the translation model (about 30 MB, once)…"
-                            modelStatus == Models.Status.WAITING_FOR_NETWORK -> "The translation model downloads once you're online"
-                            else -> "Translating…"
-                        },
-                        fontSize = 13.sp, color = Color(0xFF999999))
+                    // Both languages while the translation is still running: the Chinese that is
+                    // being translated, then that it is being translated. The Chinese is one line
+                    // whatever its length, so the box keeps the height it reserved.
+                    Column {
+                        if (state.recognizedText.isNotEmpty()) {
+                            Text(state.recognizedText, fontSize = 13.sp, color = Color(0xFFCCCCCC),
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (state.isTranslating) {
+                                CircularProgressIndicator(Modifier.size(10.dp), color = GLOW, strokeWidth = 1.5.dp)
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text(
+                                when {
+                                    !state.isTranslating -> "Couldn't translate the whole passage"
+                                    modelStatus == Models.Status.DOWNLOADING -> "Downloading the translation model (about 30 MB, once)…"
+                                    modelStatus == Models.Status.WAITING_FOR_NETWORK -> "The translation model downloads once you're online"
+                                    else -> "Translating…"
+                                },
+                                fontSize = 13.sp, color = Color(0xFF999999))
+                        }
+                    }
                 }
             }
             if (selected != null) {
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Color(0xFF333333))
                 Column(Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
-                    Text(selected.text, fontSize = 24.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(selected.text, fontSize = 24.sp, color = Color.White, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f, fill = false))
+                        SpeakIcon("word", selected.text, chinese = true, modifier = Modifier.padding(start = 4.dp))
+                    }
                     if (selected.readings.isEmpty()) Text(selected.pinyin, fontSize = 16.sp, color = GLOW)
-                    selected.readings.forEach { r ->
+                    selected.readings.forEachIndexed { i, r ->
                         Text(r.pinyin, fontSize = 16.sp, color = GLOW, modifier = Modifier.padding(top = 4.dp))
-                        Text(r.english, fontSize = 14.sp, color = Color(0xFFDDDDDD), lineHeight = 19.sp)
+                        Row {
+                            Text(r.english, fontSize = 14.sp, color = Color(0xFFDDDDDD), lineHeight = 19.sp,
+                                modifier = Modifier.weight(1f, fill = false))
+                            // Only the best reading carries a speaker: every reading is the same
+                            // word, and a column of icons would be noise.
+                            if (i == 0) SpeakIcon("reading", r.english, chinese = false,
+                                modifier = Modifier.padding(start = 4.dp))
+                        }
                     }
                 }
             } else {
@@ -717,5 +749,29 @@ private fun ResultBar(
                 TextButton(onClick = onEngine) { Text("OCR", fontSize = 12.sp, color = Color(0xFF888888)) }
             }
         }
+    }
+}
+
+/**
+ * A speaker for one line: tap it to hear that line again, in the language it is written in.
+ * Kept to the size of the text it follows, so the bar's reserved heights never change, and it
+ * lights up while its line is playing. Nothing else in the app makes a sound.
+ */
+@Composable
+private fun SpeakIcon(tag: String, text: String, chinese: Boolean, modifier: Modifier = Modifier) {
+    val speaking by Tts.speaking.collectAsStateWithLifecycle()
+    Box(
+        modifier
+            .size(22.dp)
+            .clip(CircleShape)
+            .clickable { Tts.speak(text, chinese, tag) },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            Icons.AutoMirrored.Filled.VolumeUp,
+            contentDescription = if (chinese) "Hear it in Chinese" else "Hear it in English",
+            tint = if (speaking == tag) GLOW else Color(0xFF8C9A8F),
+            modifier = Modifier.size(15.dp),
+        )
     }
 }

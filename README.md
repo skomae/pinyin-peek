@@ -9,6 +9,12 @@ Point your camera at Chinese text and see the pinyin and English drawn right ove
 - **Whole-passage translation**: ML Kit zh→en (a model of about 30 MB, downloaded once)
 - **Saved words**: Room database with accent-insensitive pinyin search
 - **Pleco**: opens a word or the whole passage in Pleco, where it can be added to flashcards
+- **Hear it again**: a small speaker at the end of the translation and of a tapped word reads that
+  line aloud in its own language — Mandarin for the Chinese, English for the English. Tapping is
+  the only control; nothing is ever spoken on its own, and a phone with no voice for a language
+  stays silent rather than offering a setting.
+- **Both languages while it reads**: until the translation lands, the bar shows the Chinese being
+  translated with a small "Translating…" beside it, so the two languages are never one line apart.
 
 ## Doctrine
 
