@@ -516,6 +516,21 @@ private fun FrozenMode(state: AppState, cameraVm: CameraViewModel, onEngine: () 
             )
         }
 
+        // A number at each sentence of a whole-image reading, matching the numbered
+        // list in the bottom bar. Same coordinate space as the annotation overlay.
+        state.wholeImage?.let { wi ->
+            if (wi.sentences.isNotEmpty()) {
+                val corner = (Offset(baseX, baseY) * zoom).turned(angle) + pan
+                SentenceBadges(
+                    sentences = wi.sentences,
+                    scale = baseScale * zoom,
+                    offsetX = corner.x, offsetY = corner.y,
+                    degrees = angle - state.selAngle,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
         // Gestures. Two fingers always zoom, turn and pan. One finger draws the
         // selection, or pans / taps words once results are showing.
         Box(Modifier.fillMaxSize().pointerInput(state.capturedBitmap) {
@@ -619,12 +634,18 @@ private fun FrozenMode(state: AppState, cameraVm: CameraViewModel, onEngine: () 
         if (state.capturedBitmap != null && !state.hasSelection && !state.isProcessing && state.recognizedText.isEmpty()) {
             Box(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(start = 24.dp, end = 24.dp, top = 72.dp)) {
                 Card(colors = CardDefaults.cardColors(containerColor = CARD_BG), shape = RoundedCornerShape(8.dp)) {
-                    Text("Drag a box around the text. Use two fingers to zoom, turn and move.", modifier = Modifier.padding(12.dp),
+                    Text("Drag a box around the text, or read the whole image. Use two fingers to zoom, turn and move.",
+                        modifier = Modifier.padding(12.dp),
                         color = Color.White, fontSize = 13.sp)
                 }
             }
-            // Also show retake button
-            Row(Modifier.align(Alignment.BottomCenter).padding(16.dp)) {
+            // Also the whole-image read and the retake button
+            Row(Modifier.align(Alignment.BottomCenter).padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                FilledTonalButton(onClick = { cameraVm.readWholeImage(angle) }) {
+                    Text("Whole image", fontSize = 13.sp, color = Color.White)
+                }
                 TextButton(onClick = { cameraVm.retake() }) {
                     Icon(Icons.Default.Replay, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp)); Text(if (state.fromCamera) "Retake" else "Camera", color = Color.White)
@@ -654,7 +675,21 @@ private fun ResultBar(
             // Anything longer than the box scrolls.
             val translationLines = if (selected != null) 2 else TRANSLATION_LINES
             Box(Modifier.fillMaxWidth().height(with(density) { (TRANSLATION_LINE_HEIGHT * translationLines).toDp() })) {
-                if (state.translation.isNotEmpty()) {
+                val wi = state.wholeImage
+                val hasList = wi != null && wi.sentences.isNotEmpty() &&
+                    (state.isTranslating || wi.translations.any { it.isNotEmpty() })
+                if (hasList) {
+                    // A whole-image reading: one numbered line per sentence, filling in
+                    // as the engine answers. The numbers match the badges on the photo.
+                    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                        wi!!.sentences.forEachIndexed { i, _ ->
+                            val english = wi.translations.getOrElse(i) { "" }
+                            Text("${i + 1}. ${english.ifEmpty { "…" }}",
+                                fontSize = 15.sp, color = if (english.isEmpty()) Color(0xFF999999) else Color.White,
+                                lineHeight = TRANSLATION_LINE_HEIGHT)
+                        }
+                    }
+                } else if (state.translation.isNotEmpty()) {
                     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                         Text(state.translation, fontSize = 15.sp, color = Color.White,
                             lineHeight = TRANSLATION_LINE_HEIGHT)

@@ -3,6 +3,7 @@
 Point your camera at Chinese text and see the pinyin and English drawn right over the characters.
 
 - **OCR**: ML Kit Chinese text recognition, bundled in the APK; the floating button can use the phone's NPU instead (below)
+- **Whole image**: a button reads the entire photo at once — sentences are found natively, by punctuation and by layout, and each is translated on its own so the engine gets complete sentences, not a wall of text
 - **Word splitting**: HanLP, with the dictionary splitting anything it doesn't know
 - **Pinyin**: ICU Han-Latin transliterator with tone marks
 - **Word meanings**: CC-CEDICT (125K entries), bundled in the APK

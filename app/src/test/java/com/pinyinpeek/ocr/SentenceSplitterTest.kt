@@ -1,0 +1,98 @@
+package com.pinyinpeek.ocr
+
+import android.graphics.RectF
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * The splitter works in fields and strings only — never a RectF method — so these
+ * run on the JVM against the stub android.jar, whose RectF fields are real and
+ * whose methods are not.
+ */
+class SentenceSplitterTest {
+
+    private fun cell(left: Float, top: Float, right: Float, bottom: Float) = RectF().apply {
+        this.left = left; this.top = top; this.right = right; this.bottom = bottom
+    }
+
+    /** A horizontal line of [text], one character cell per character, starting at ([left], [top]). */
+    private fun hline(text: String, left: Float, top: Float, charW: Float = 40f, charH: Float = 44f) =
+        OcrLine(text.mapIndexed { i, c -> OcrChar(c, cell(left + i * charW, top, left + (i + 1) * charW, top + charH)) })
+
+    /** A vertical line of [text], one character cell per character, starting at ([left], [top]). */
+    private fun vline(text: String, left: Float, top: Float, charW: Float = 44f, charH: Float = 40f) =
+        OcrLine(text.mapIndexed { i, c -> OcrChar(c, cell(left, top + i * charH, left + charW, top + (i + 1) * charH)) })
+
+    @Test
+    fun splitsOnFullStop() {
+        val out = SentenceSplitter.split(listOf(hline("你好。世界。", 0f, 0f)))
+        assertEquals(listOf("你好。", "世界。"), out.map { it.text })
+    }
+
+    @Test
+    fun wrappedLineJoinsTheParagraph() {
+        // The first line carries no terminator: it reads on into the second.
+        val out = SentenceSplitter.split(listOf(
+            hline("今天天气很好", 0f, 0f),
+            hline("我们去看电影。", 0f, 44f),
+        ))
+        assertEquals(listOf("今天天气很好我们去看电影。"), out.map { it.text })
+    }
+
+    @Test
+    fun paragraphGapSplitsWithoutPunctuation() {
+        val out = SentenceSplitter.split(listOf(
+            hline("第一段没有标点", 0f, 0f),
+            hline("第二段隔了一行", 0f, 200f),
+        ))
+        assertEquals(listOf("第一段没有标点", "第二段隔了一行"), out.map { it.text })
+    }
+
+    @Test
+    fun closingQuoteStaysWithItsSentence() {
+        val out = SentenceSplitter.split(listOf(hline("太好了！”", 0f, 0f)))
+        assertEquals(listOf("太好了！”"), out.map { it.text })
+    }
+
+    @Test
+    fun ellipsisRunEndsOneSentence() {
+        val out = SentenceSplitter.split(listOf(hline("等一下……好吧。", 0f, 0f)))
+        assertEquals(listOf("等一下……", "好吧。"), out.map { it.text })
+    }
+
+    @Test
+    fun remainderWithoutTerminatorIsASentence() {
+        val out = SentenceSplitter.split(listOf(hline("你好。还没说完", 0f, 0f)))
+        assertEquals(listOf("你好。", "还没说完"), out.map { it.text })
+    }
+
+    @Test
+    fun verticalColumnsAreSeparateFlowsInOrder() {
+        val out = SentenceSplitter.split(listOf(
+            vline("第一列。", 100f, 0f),
+            vline("第二列！", 50f, 0f),
+        ))
+        // Input order is reading order: the recogniser already ordered the columns.
+        assertEquals(listOf("第一列。", "第二列！"), out.map { it.text })
+    }
+
+    @Test
+    fun punctuationAloneIsDropped() {
+        val out = SentenceSplitter.split(listOf(hline("。。。，、", 0f, 0f)))
+        assertTrue(out.isEmpty())
+    }
+
+    @Test
+    fun sentenceBoxIsTheUnionOfItsCharacters() {
+        val out = SentenceSplitter.split(listOf(
+            hline("今天天气很好", 0f, 0f),
+            hline("我们去看电影。", 0f, 44f),
+        ))
+        val box = out.single().box
+        assertEquals(0f, box.left, 0.001f)
+        assertEquals(0f, box.top, 0.001f)
+        assertEquals(280f, box.right, 0.001f)  // the longer of the two lines: seven characters
+        assertEquals(88f, box.bottom, 0.001f)  // both lines
+    }
+}

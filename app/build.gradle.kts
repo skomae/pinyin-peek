@@ -46,6 +46,13 @@ android {
         compose = true
     }
 
+    testOptions {
+        // The sentence splitter is field arithmetic on RectF, asserted on the JVM:
+        // the stub RectF's fields are real, its methods are not, and the splitter
+        // never calls one.
+        unitTests.isReturnDefaultValues = true
+    }
+
     // Text reading models for the NPU (scripts/npu-models/make.sh). Gitignored: without
     // them the app builds the same and reads with ML Kit.
     sourceSets["main"].assets.srcDir(rootProject.file("models/npu"))
@@ -101,6 +108,8 @@ dependencies {
     // HanLP (portable): Chinese word segmentation + pinyin, fully offline.
     // Bundles its core dictionary + pinyin data in the jar; no model download.
     implementation("com.hankcs:hanlp:portable-1.8.4")
+
+    testImplementation("junit:junit:4.13.2")
 }
 
 /** Wall clock at configuration time; the APK guard only inspects APKs written after this. */

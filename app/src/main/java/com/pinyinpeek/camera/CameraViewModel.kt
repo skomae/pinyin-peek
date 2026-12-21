@@ -18,6 +18,8 @@ import com.pinyinpeek.dictionary.WordDatabase
 import com.pinyinpeek.ocr.OcrEngine
 import com.pinyinpeek.ocr.OcrResult
 import com.pinyinpeek.ocr.INTERIM_MIN_CONFIDENCE
+import com.pinyinpeek.ocr.Sentence
+import com.pinyinpeek.ocr.SentenceSplitter
 import com.pinyinpeek.ocr.rankReadings
 import com.pinyinpeek.ocr.recognizeArea
 import com.pinyinpeek.ocr.recognizeManyWays
@@ -61,7 +63,17 @@ data class AppState(
     /** Every distinct reading of the selection, most believable first. Empty until compared. */
     val readings: List<OcrResult> = emptyList(),
     val readingIndex: Int = 0,
+    /** The sentences of a whole-image reading and their translations. Null for a selection. */
+    val wholeImage: WholeImage? = null,
 )
+
+/**
+ * A whole-image reading: the sentences it was split into, and the translation of
+ * each. [translations] runs parallel to [sentences]; an empty entry is a sentence
+ * the engine has not answered for yet, so the bar can fill in one sentence at a
+ * time instead of arriving all at once.
+ */
+data class WholeImage(val sentences: List<Sentence>, val translations: List<String>)
 
 /** A screen the user can return to from the camera. */
 data class LastView(val state: AppState, val showDict: Boolean, val thumbnail: Bitmap?)
@@ -96,6 +108,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Translations already made, so re-reading a line costs nothing and never blanks the bar. */
     private val translations = TranslationMemory()
+
+    /** Whether the current read covers the whole photo rather than a selection. */
+    private var wholeMode = false
 
     private suspend fun annotate(lines: List<OcrLine>, dx: Float, dy: Float) =
         withContext(Dispatchers.Default) { annotator.annotate(lines, dx, dy, sourcePin.vertical) }
@@ -168,14 +183,41 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (!bounds.intersect(area)) return
         val rect = Rect(bounds.left.toInt(), bounds.top.toInt(),
             bounds.right.toInt().coerceAtLeast(bounds.left.toInt() + 1), bounds.bottom.toInt().coerceAtLeast(bounds.top.toInt() + 1))
+        scan(bmp, rect, degrees, whole = false)
+    }
+
+    /**
+     * Reads the entire photo instead of a selection: every line is recognised, the
+     * lines are split into sentences natively, and each sentence is translated on its
+     * own. [degrees] is the turn the photo is showing at, exactly as for [onSelection].
+     */
+    fun readWholeImage(degrees: Float) {
+        val s = _state.value; val bmp = s.capturedBitmap ?: return
+        val bounds = RectF(0f, 0f, bmp.width.toFloat(), bmp.height.toFloat())
+        Matrix().apply { postRotate(degrees) }.mapRect(bounds)
+        val rect = Rect(bounds.left.toInt(), bounds.top.toInt(),
+            bounds.right.toInt().coerceAtLeast(bounds.left.toInt() + 1), bounds.bottom.toInt().coerceAtLeast(bounds.top.toInt() + 1))
+        scan(bmp, rect, degrees, whole = true)
+    }
+
+    /**
+     * The shared scan behind both reads: recognises [rect] of [bmp] — the photo's
+     * pixels after turning it [degrees] clockwise about its top-left corner — shows a
+     * first reading at once, then looks again in several filtered ways and swaps in a
+     * more believable reading if there is one. [whole] marks a reading of the entire
+     * photo, which is translated sentence by sentence instead of as one passage.
+     */
+    private fun scan(bmp: Bitmap, rect: Rect, degrees: Float, whole: Boolean) {
         // A new area means new labels: nothing from the last one may be matched onto it.
         stabilizer.clear()
         // ... and a new area gets its own pinned language and direction, once.
         sourcePin.clear()
         translateJob?.cancel()
+        wholeMode = whole
+        val s = _state.value
         val selecting = s.copy(hasSelection = true, isProcessing = true, selection = rect, selAngle = degrees,
             recognizedText = "", words = emptyList(), translation = "", isTranslating = false,
-            saved = false, readings = emptyList(), readingIndex = 0)
+            saved = false, readings = emptyList(), readingIndex = 0, wholeImage = null)
         _state.value = selecting
 
         scanJob?.cancel()
@@ -205,7 +247,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                Log.e("PinyinPeek", "onSelection failed: " + e.message)
+                Log.e("PinyinPeek", "scan failed: " + e.message)
                 _state.value = _state.value.copy(isProcessing = false)
             }
         }
@@ -232,8 +274,73 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _state.value = s.copy(isProcessing = false, recognizedText = reading.text, words = words,
             saved = saved, readings = readings ?: s.readings)
         // Only translate text that is new; saying the same thing again would only
-        // flicker the bottom bar.
-        if (newText || (!s.isTranslating && s.translation.isEmpty())) translate(reading.text)
+        // flicker the bottom bar. A whole-image reading is new when its sentences
+        // are: the list it already shows carries the translations across itself.
+        val shouldTranslate = if (wholeMode) newText || s.wholeImage == null
+                              else newText || (!s.isTranslating && s.translation.isEmpty())
+        if (shouldTranslate) {
+            if (wholeMode) translateWhole(reading) else translate(reading.text)
+        }
+    }
+
+    /**
+     * Splits a whole-image reading into sentences and translates each one on its own:
+     * an engine given one complete sentence translates it far better than the same
+     * text glued into a wall. Sentences whose text did not change since the last
+     * reading keep their translations, so a better reading never blanks the bar.
+     */
+    private fun translateWhole(reading: OcrResult) {
+        translateJob?.cancel()
+        val dx = _state.value.selection.left.toFloat(); val dy = _state.value.selection.top.toFloat()
+        val sentences = SentenceSplitter.split(reading.lines).map { s ->
+            s.copy(box = RectF(s.box).apply { offset(dx, dy) })
+        }
+        // Pinned once per read: text that is not Chinese is not run through a
+        // Chinese→English engine, and that choice cannot flip halfway through.
+        if (!sourcePin.translates || sentences.isEmpty()) {
+            _state.value = _state.value.copy(translation = reading.text, isTranslating = false)
+            return
+        }
+        val current = _state.value.wholeImage
+        val seed = MutableList(sentences.size) { i ->
+            current?.let { c ->
+                if (c.sentences.getOrNull(i)?.text == sentences[i].text) c.translations.getOrElse(i) { "" } else ""
+            } ?: ""
+        }
+        _state.value = _state.value.copy(wholeImage = WholeImage(sentences, seed))
+        runSentenceTranslation(sentences, seed)
+    }
+
+    /**
+     * Translates [sentences] one at a time, publishing after each so the bar fills in
+     * instead of arriving all at once. [seed] carries the translations already known;
+     * only the gaps go to the engine, and a gap already in memory comes back free.
+     */
+    private fun runSentenceTranslation(sentences: List<Sentence>, seed: List<String>) {
+        translateJob?.cancel()
+        _state.value = _state.value.copy(isTranslating = true)
+        translateJob = viewModelScope.launch {
+            val out = MutableList(sentences.size) { seed.getOrElse(it) { "" } }
+            for (i in sentences.indices) {
+                if (out[i].isNotEmpty()) continue
+                val text = sentences[i].text
+                val english = translations.get(text) ?: try {
+                    Models.translate(text)
+                } catch (e: Exception) {
+                    if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                    Log.w("PinyinPeek", "sentence translation failed: " + e.message)
+                    ""
+                }
+                if (english.isNotEmpty()) {
+                    translations.put(text, english)
+                    out[i] = english
+                    _state.value = _state.value.copy(
+                        wholeImage = _state.value.wholeImage?.copy(translations = out.toList()))
+                }
+            }
+            _state.value = _state.value.copy(isTranslating = false)
+            Log.d("PinyinPeek", "whole image: ${out.count { it.isNotEmpty() }}/${sentences.size} sentences translated")
+        }
     }
 
     /** For when the text was still misread: shows the next most believable reading. */
@@ -267,7 +374,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         lastViewFlow.value = null
         _state.value = last.state
         _showDict.value = last.showDict
-        if (last.state.recognizedText.isNotEmpty() && last.state.translation.isEmpty()) translate(last.state.recognizedText)
+        val wi = last.state.wholeImage
+        when {
+            // A whole-image reading left half-translated picks its gaps back up; the
+            // sentences it already has come from memory in the same frame.
+            wi != null && wi.translations.any { it.isEmpty() } -> {
+                wholeMode = true
+                runSentenceTranslation(wi.sentences, wi.translations)
+            }
+            wi == null && last.state.recognizedText.isNotEmpty() && last.state.translation.isEmpty() -> {
+                wholeMode = false
+                translate(last.state.recognizedText)
+            }
+        }
     }
 
     fun reselect() {
@@ -275,9 +394,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         translateJob?.cancel()
         stabilizer.clear()
         sourcePin.clear()
+        wholeMode = false
         val s = _state.value
         _state.value = s.copy(hasSelection = false,
-            recognizedText = "", words = emptyList(), translation = "", isTranslating = false, saved = false, readings = emptyList(), readingIndex = 0)
+            recognizedText = "", words = emptyList(), translation = "", isTranslating = false, saved = false, readings = emptyList(), readingIndex = 0, wholeImage = null)
     }
 
     fun saveWord() {
@@ -301,6 +421,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun retake() {
         scanJob?.cancel(); translateJob?.cancel(); stabilizer.clear(); sourcePin.clear()
+        wholeMode = false
         _state.value = AppState()
     }
     fun toggleDict() { _showDict.value = !_showDict.value }
@@ -308,6 +429,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** Opens a picture chosen in the photo picker or shared by another app. */
     fun openPhoto(uri: Uri) {
         scanJob?.cancel(); translateJob?.cancel(); stabilizer.clear(); sourcePin.clear()
+        wholeMode = false
         _showDict.value = false
         _state.value = AppState(isPreview = false, fromCamera = false, isProcessing = true)
         scanJob = viewModelScope.launch {
@@ -326,6 +448,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      */
     fun showPhoto(photo: Bitmap) {
         scanJob?.cancel(); translateJob?.cancel()
+        wholeMode = false
         _showDict.value = false
         _state.value = AppState(isPreview = false, fromCamera = false, capturedBitmap = photo,
             imageWidth = photo.width, imageHeight = photo.height)
