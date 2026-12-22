@@ -84,6 +84,40 @@ class SentenceSplitterTest {
     }
 
     @Test
+    fun barePriceIsDropped() {
+        val out = SentenceSplitter.split(listOf(hline("2元", 0f, 0f)))
+        assertTrue(out.isEmpty())
+    }
+
+    @Test
+    fun priceWithCounterAndSeparatorIsDropped() {
+        val out = SentenceSplitter.split(listOf(hline("5元/3个", 0f, 0f)))
+        assertTrue(out.isEmpty())
+    }
+
+    @Test
+    fun itemWithItsPriceOnOneLineStays() {
+        val out = SentenceSplitter.split(listOf(hline("糯米鸡4元", 0f, 0f)))
+        assertEquals(listOf("糯米鸡4元"), out.map { it.text })
+    }
+
+    @Test
+    fun menuRowKeepsTheItemAndDropsThePricesLine() {
+        // A board read as two lines per row: the item stays, the price goes.
+        val out = SentenceSplitter.split(listOf(
+            hline("香酥油条", 0f, 0f),
+            hline("2元", 600f, 0f),
+        ))
+        assertEquals(listOf("香酥油条"), out.map { it.text })
+    }
+
+    @Test
+    fun quantityWithoutADigitIsContent() {
+        val out = SentenceSplitter.split(listOf(hline("半份", 0f, 0f)))
+        assertEquals(listOf("半份"), out.map { it.text })
+    }
+
+    @Test
     fun sentenceBoxIsTheUnionOfItsCharacters() {
         val out = SentenceSplitter.split(listOf(
             hline("今天天气很好", 0f, 0f),

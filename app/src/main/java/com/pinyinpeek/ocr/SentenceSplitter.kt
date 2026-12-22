@@ -42,9 +42,37 @@ object SentenceSplitter {
         for (line in lines.filter { isVertical(it) }) out += splitChars(line.chars)
         val horizontal = lines.filterNot { isVertical(it) }.sortedBy { it.box().top }
         for (block in groupBlocks(horizontal)) out += splitChars(block.chars)
-        // Punctuation alone is not worth translating; a sentence is kept when it carries
-        // Han or ASCII letters or digits.
-        return out.filter { s -> s.text.any { c -> isHan(c) || (c.isLetterOrDigit() && c.code < 128) } }
+        // Punctuation alone is not worth translating, and neither is a bare price:
+        // everyone knows what "2元" says. A sentence is kept when it carries Han or
+        // ASCII letters or digits and is not nothing but a price or a quantity.
+        return out.filter { s ->
+            !isPriceOnly(s.text) && s.text.any { c -> isHan(c) || (c.isLetterOrDigit() && c.code < 128) }
+        }
+    }
+
+    /** Units and counters a price line is allowed to be made of. */
+    private val PRICE_UNITS =
+        setOf('元', '块', '钱', '角', '分', '个', '份', '只', '杯', '碗', '瓶', '盒', '包', '斤', '两', '克', '毫', '升',
+            '串', '支', '张', '件', '千', '百', '万')
+
+    /** Separators a price line is allowed to be made of. */
+    private val PRICE_MARKS = setOf('.', ',', '/', '／', '-', '~', '～', '¥', '￥', '$', '€')
+
+    /**
+     * Whether [text] is nothing but a price or a quantity — "2元", "5元/3个", "¥12" —
+     * which no one needs translated. A real line carries a word somewhere: "糯米鸡4元"
+     * is an item with its price on it, and stays.
+     */
+    private fun isPriceOnly(text: String): Boolean {
+        var hasDigit = false
+        for (c in text) {
+            when {
+                c.isDigit() -> hasDigit = true
+                c in PRICE_UNITS || c in PRICE_MARKS || c.isWhitespace() -> {}
+                else -> return false
+            }
+        }
+        return hasDigit
     }
 
     /** Whether [line] runs top to bottom. Field arithmetic, so a JVM test can judge it. */
