@@ -35,13 +35,29 @@ object SentenceSplitter {
     /**
      * The sentences of [lines], in reading order. Vertical columns are read one at a
      * time and each is its own flow; horizontal lines group into paragraphs by layout
-     * first. Vertical flows come first, matching the order the floating mode draws them.
+     * first. A line that is plainly a menu row — two or more item prices on it — is
+     * split at its prices instead, so every item is translated on its own rather than
+     * the row becoming one run-on sentence. Vertical flows come first, matching the
+     * order the floating mode draws them.
      */
     fun split(lines: List<OcrLine>): List<Sentence> {
         val out = mutableListOf<Sentence>()
         for (line in lines.filter { isVertical(it) }) out += splitChars(line.chars)
         val horizontal = lines.filterNot { isVertical(it) }.sortedBy { it.box().top }
-        for (block in groupBlocks(horizontal)) out += splitChars(block.chars)
+        val pending = mutableListOf<OcrLine>()
+        for (line in horizontal) {
+            val text = line.chars.joinToString("") { it.char.toString() }
+            val ends = menuSplitEnds(text)
+            if (ends == null) {
+                pending += line
+                continue
+            }
+            // A menu row stands apart: flush the prose around it, then cut at the prices.
+            for (block in groupBlocks(pending)) out += splitChars(block.chars)
+            pending.clear()
+            out += menuSentences(line.chars, ends)
+        }
+        for (block in groupBlocks(pending)) out += splitChars(block.chars)
         // Punctuation alone is not worth translating, and neither is a bare price:
         // everyone knows what "2元" says. A sentence is kept when it carries Han or
         // ASCII letters or digits and is not nothing but a price or a quantity.
@@ -73,6 +89,71 @@ object SentenceSplitter {
             }
         }
         return hasDigit
+    }
+
+    private fun isPriceDigit(c: Char): Boolean = c in '0'..'9' || c in '\uFF10'..'\uFF19'
+
+    /**
+     * The end offsets of every price token in [text] — "3元", "1.5元", "5元/3个" —
+     * or null when the line is not a menu row: fewer than two tokens, or an item
+     * slot without two letters of its own. "从3元涨到5元" is prose carrying two
+     * prices and stays whole; "3元 5元" is a price pair the bare-price filter drops.
+     */
+    private fun menuSplitEnds(text: String): IntArray? {
+        val ends = mutableListOf<Int>()
+        val starts = mutableListOf<Int>()
+        var i = 0
+        while (i < text.length) {
+            if (!isPriceDigit(text[i])) { i++; continue }
+            val start = i
+            var j = i
+            while (j < text.length && isPriceDigit(text[j])) j++
+            if (j + 1 < text.length && (text[j] == '.' || text[j] == '．') && isPriceDigit(text[j + 1])) {
+                j += 2
+                while (j < text.length && isPriceDigit(text[j])) j++
+            }
+            if (j >= text.length || text[j] !in PRICE_UNITS) { i = j; continue }
+            j++ // the unit
+            // One trailing quantity — "5元/3个", "10元3份": a mark, digits, a unit.
+            var q = j
+            if (q < text.length && text[q] in PRICE_MARKS) q++
+            val digits = q
+            while (q < text.length && isPriceDigit(text[q])) q++
+            if (q > digits && q < text.length && text[q] in PRICE_UNITS) q++
+            j = q
+            ends += j
+            starts += start
+            i = j
+        }
+        if (ends.size < 2) return null
+        // Every item slot must carry a word of its own: the text before each token,
+        // two or more Han or ASCII letters. A slot of only digits or units means the
+        // tokens are not item prices.
+        var prevEnd = 0
+        for (idx in ends.indices) {
+            val slot = text.substring(prevEnd, starts[idx])
+            if (slot.count { isHan(it) || (it.isLetter() && it.code < 128) } < 2) return null
+            prevEnd = ends[idx]
+        }
+        return ends.toIntArray()
+    }
+
+    /** The sentences of one menu row, cut at its price tokens; the tail after the last is one too. */
+    private fun menuSentences(chars: List<OcrChar>, ends: IntArray): List<Sentence> {
+        val out = mutableListOf<Sentence>()
+        var start = 0
+        for (end in ends) {
+            if (start < end) {
+                val s = sentence(chars, start, end)
+                out += s.copy(text = s.text.trim())
+            }
+            start = end
+        }
+        if (start < chars.size) {
+            val s = sentence(chars, start, chars.size)
+            out += s.copy(text = s.text.trim())
+        }
+        return out
     }
 
     /** Whether [line] runs top to bottom. Field arithmetic, so a JVM test can judge it. */

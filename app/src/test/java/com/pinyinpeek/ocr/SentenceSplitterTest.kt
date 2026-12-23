@@ -118,6 +118,62 @@ class SentenceSplitterTest {
     }
 
     @Test
+    fun menuRowSplitsAtEveryPrice() {
+        // A row carrying several items becomes one sentence per item, not a run-on.
+        val out = SentenceSplitter.split(listOf(hline("纯肉包 3元 粉条鲜肉包 2元 酸菜鲜肉包 2元", 0f, 0f)))
+        assertEquals(listOf("纯肉包 3元", "粉条鲜肉包 2元", "酸菜鲜肉包 2元"), out.map { it.text })
+    }
+
+    @Test
+    fun decimalPricesSplitAtTheBoundary() {
+        val out = SentenceSplitter.split(listOf(hline("白菜素包 1.5元 叉烧包 2.5元", 0f, 0f)))
+        assertEquals(listOf("白菜素包 1.5元", "叉烧包 2.5元"), out.map { it.text })
+    }
+
+    @Test
+    fun quantityPriceWithSeparatorStaysInItsItem() {
+        val out = SentenceSplitter.split(listOf(hline("香脆藕夹 5元/3个 汉口油香 2元", 0f, 0f)))
+        assertEquals(listOf("香脆藕夹 5元/3个", "汉口油香 2元"), out.map { it.text })
+    }
+
+    @Test
+    fun proseWithTwoPricesStaysWhole() {
+        // Two prices, but the slots are not menu items — the row is prose.
+        val out = SentenceSplitter.split(listOf(hline("从3元涨到5元", 0f, 0f)))
+        assertEquals(listOf("从3元涨到5元"), out.map { it.text })
+    }
+
+    @Test
+    fun pricePairIsNotAMenu() {
+        val out = SentenceSplitter.split(listOf(hline("3元 5元", 0f, 0f)))
+        assertTrue(out.isEmpty())
+    }
+
+    @Test
+    fun menuRowSitsAmongProseLines() {
+        // The prose around a menu row keeps its own sentences; the row splits at prices.
+        val out = SentenceSplitter.split(listOf(
+            hline("今天天气很好", 0f, 0f),
+            hline("纯肉包 3元 粉条鲜肉包 2元", 0f, 44f),
+            hline("我们去看电影。", 0f, 88f),
+        ))
+        assertEquals(
+            listOf("今天天气很好", "纯肉包 3元", "粉条鲜肉包 2元", "我们去看电影。"),
+            out.map { it.text },
+        )
+    }
+
+    @Test
+    fun menuFragmentsDoNotOverlapAndCoverTheRow() {
+        val out = SentenceSplitter.split(listOf(hline("纯肉包 3元 粉条鲜肉包 2元", 0f, 0f)))
+        assertEquals(2, out.size)
+        // Each fragment covers exactly its own characters: six wide, then nine.
+        assertEquals(240f, out[0].box.right, 0.001f)  // "纯肉包 3元" = six characters
+        assertEquals(600f, out[1].box.right, 0.001f)  // the row ends at fifteen characters
+        assertTrue(out[0].box.left < out[1].box.left)
+    }
+
+    @Test
     fun sentenceBoxIsTheUnionOfItsCharacters() {
         val out = SentenceSplitter.split(listOf(
             hline("今天天气很好", 0f, 0f),
