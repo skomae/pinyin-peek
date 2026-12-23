@@ -94,14 +94,12 @@ object SentenceSplitter {
     private fun isPriceDigit(c: Char): Boolean = c in '0'..'9' || c in '\uFF10'..'\uFF19'
 
     /**
-     * The end offsets of every price token in [text] — "3元", "1.5元", "5元/3个" —
-     * or null when the line is not a menu row: fewer than two tokens, or an item
-     * slot without two letters of its own. "从3元涨到5元" is prose carrying two
-     * prices and stays whole; "3元 5元" is a price pair the bare-price filter drops.
+     * The price tokens in [text] as (start, end) pairs — "3元", "1.5元",
+     * "5元/3个". Internal: [MenuReader] asks whether a line carries any price to
+     * find the board, and this is the one scanner both of them use.
      */
-    private fun menuSplitEnds(text: String): IntArray? {
-        val ends = mutableListOf<Int>()
-        val starts = mutableListOf<Int>()
+    internal fun priceTokens(text: String): List<Pair<Int, Int>> {
+        val tokens = mutableListOf<Pair<Int, Int>>()
         var i = 0
         while (i < text.length) {
             if (!isPriceDigit(text[i])) { i++; continue }
@@ -121,21 +119,34 @@ object SentenceSplitter {
             while (q < text.length && isPriceDigit(text[q])) q++
             if (q > digits && q < text.length && text[q] in PRICE_UNITS) q++
             j = q
-            ends += j
-            starts += start
+            tokens += start to j
             i = j
         }
-        if (ends.size < 2) return null
+        return tokens
+    }
+
+    /** Whether [text] carries at least one price token. */
+    internal fun hasPrice(text: String): Boolean = priceTokens(text).isNotEmpty()
+
+    /**
+     * The end offsets of every price token in [text], or null when the line is not
+     * a menu row: fewer than two tokens, or an item slot without two letters of
+     * its own. "从3元涨到5元" is prose carrying two prices and stays whole;
+     * "3元 5元" is a price pair the bare-price filter drops.
+     */
+    private fun menuSplitEnds(text: String): IntArray? {
+        val tokens = priceTokens(text)
+        if (tokens.size < 2) return null
         // Every item slot must carry a word of its own: the text before each token,
         // two or more Han or ASCII letters. A slot of only digits or units means the
         // tokens are not item prices.
         var prevEnd = 0
-        for (idx in ends.indices) {
-            val slot = text.substring(prevEnd, starts[idx])
+        for ((start, end) in tokens) {
+            val slot = text.substring(prevEnd, start)
             if (slot.count { isHan(it) || (it.isLetter() && it.code < 128) } < 2) return null
-            prevEnd = ends[idx]
+            prevEnd = end
         }
-        return ends.toIntArray()
+        return tokens.map { it.second }.toIntArray()
     }
 
     /** The sentences of one menu row, cut at its price tokens; the tail after the last is one too. */

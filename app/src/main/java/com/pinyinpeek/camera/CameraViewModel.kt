@@ -19,6 +19,7 @@ import com.pinyinpeek.ocr.OcrEngine
 import com.pinyinpeek.ocr.OcrResult
 import com.pinyinpeek.ocr.INTERIM_MIN_CONFIDENCE
 import com.pinyinpeek.ocr.Sentence
+import com.pinyinpeek.ocr.MenuReader
 import com.pinyinpeek.ocr.SentenceSplitter
 import com.pinyinpeek.ocr.rankReadings
 import com.pinyinpeek.ocr.recognizeArea
@@ -111,6 +112,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Whether the current read covers the whole photo rather than a selection. */
     private var wholeMode = false
+    private var menuMode = false
 
     private suspend fun annotate(lines: List<OcrLine>, dx: Float, dy: Float) =
         withContext(Dispatchers.Default) { annotator.annotate(lines, dx, dy, sourcePin.vertical) }
@@ -201,19 +203,34 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
+     * Reads the entire photo as a menu: the same scan, then the reading is pruned
+     * to the board — the stall around it is not menu — and the section headings
+     * get their native translation. [degrees] as for [readWholeImage].
+     */
+    fun readMenu(degrees: Float) {
+        val s = _state.value; val bmp = s.capturedBitmap ?: return
+        val bounds = RectF(0f, 0f, bmp.width.toFloat(), bmp.height.toFloat())
+        Matrix().apply { postRotate(degrees) }.mapRect(bounds)
+        val rect = Rect(bounds.left.toInt(), bounds.top.toInt(),
+            bounds.right.toInt().coerceAtLeast(bounds.left.toInt() + 1), bounds.bottom.toInt().coerceAtLeast(bounds.top.toInt() + 1))
+        scan(bmp, rect, degrees, whole = true, menu = true)
+    }
+
+    /**
      * The shared scan behind both reads: recognises [rect] of [bmp] — the photo's
      * pixels after turning it [degrees] clockwise about its top-left corner — shows a
      * first reading at once, then looks again in several filtered ways and swaps in a
      * more believable reading if there is one. [whole] marks a reading of the entire
      * photo, which is translated sentence by sentence instead of as one passage.
      */
-    private fun scan(bmp: Bitmap, rect: Rect, degrees: Float, whole: Boolean) {
+    private fun scan(bmp: Bitmap, rect: Rect, degrees: Float, whole: Boolean, menu: Boolean = false) {
         // A new area means new labels: nothing from the last one may be matched onto it.
         stabilizer.clear()
         // ... and a new area gets its own pinned language and direction, once.
         sourcePin.clear()
         translateJob?.cancel()
         wholeMode = whole
+        menuMode = menu
         val s = _state.value
         val selecting = s.copy(hasSelection = true, isProcessing = true, selection = rect, selAngle = degrees,
             recognizedText = "", words = emptyList(), translation = "", isTranslating = false,
@@ -292,7 +309,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun translateWhole(reading: OcrResult) {
         translateJob?.cancel()
         val dx = _state.value.selection.left.toFloat(); val dy = _state.value.selection.top.toFloat()
-        val sentences = SentenceSplitter.split(reading.lines).map { s ->
+        val base = if (menuMode) MenuReader.read(reading.lines) else SentenceSplitter.split(reading.lines)
+        val sentences = base.map { s ->
             s.copy(box = RectF(s.box).apply { offset(dx, dy) })
         }
         // Pinned once per read: text that is not Chinese is not run through a
@@ -300,6 +318,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (!sourcePin.translates || sentences.isEmpty()) {
             _state.value = _state.value.copy(translation = reading.text, isTranslating = false)
             return
+        }
+        // Menu mode: the section headings have a native translation — the engine
+        // reads 包点 as "packet point" — and memory hands it to the runner for free.
+        if (menuMode) {
+            for (s in sentences) MenuReader.headingTranslation(s.text)?.let { translations.put(s.text, it) }
         }
         val current = _state.value.wholeImage
         val seed = MutableList(sentences.size) { i ->

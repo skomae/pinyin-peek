@@ -634,7 +634,7 @@ private fun FrozenMode(state: AppState, cameraVm: CameraViewModel, onEngine: () 
         if (state.capturedBitmap != null && !state.hasSelection && !state.isProcessing && state.recognizedText.isEmpty()) {
             Box(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(start = 24.dp, end = 24.dp, top = 72.dp)) {
                 Card(colors = CardDefaults.cardColors(containerColor = CARD_BG), shape = RoundedCornerShape(8.dp)) {
-                    Text("Drag a box around the text, or read the whole image. Use two fingers to zoom, turn and move.",
+                    Text("Drag a box around the text, read the whole image, or read a menu. Use two fingers to zoom, turn and move.",
                         modifier = Modifier.padding(12.dp),
                         color = Color.White, fontSize = 13.sp)
                 }
@@ -645,6 +645,9 @@ private fun FrozenMode(state: AppState, cameraVm: CameraViewModel, onEngine: () 
                 verticalAlignment = Alignment.CenterVertically) {
                 FilledTonalButton(onClick = { cameraVm.readWholeImage(angle) }) {
                     Text("Whole image", fontSize = 13.sp, color = Color.White)
+                }
+                FilledTonalButton(onClick = { cameraVm.readMenu(angle) }) {
+                    Text("Menu", fontSize = 13.sp, color = Color.White)
                 }
                 TextButton(onClick = { cameraVm.retake() }) {
                     Icon(Icons.Default.Replay, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
