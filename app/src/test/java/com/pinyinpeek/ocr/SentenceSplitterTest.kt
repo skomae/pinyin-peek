@@ -150,6 +150,15 @@ class SentenceSplitterTest {
     }
 
     @Test
+    fun rowStartingWithAPriceStillSplits() {
+        // The recogniser dropped the first item's name, so the row starts with its
+        // price. The remaining slots carry the words: still a menu row, and the
+        // bare "3元" fragment is dropped as a price.
+        val out = SentenceSplitter.split(listOf(hline("3元 粉条鲜肉包 2元 酸菜鲜肉包 2元", 0f, 0f)))
+        assertEquals(listOf("粉条鲜肉包 2元", "酸菜鲜肉包 2元"), out.map { it.text })
+    }
+
+    @Test
     fun menuRowSitsAmongProseLines() {
         // The prose around a menu row keeps its own sentences; the row splits at prices.
         val out = SentenceSplitter.split(listOf(

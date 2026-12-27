@@ -141,10 +141,18 @@ object SentenceSplitter {
         // two or more Han or ASCII letters. A slot of only digits or units means the
         // tokens are not item prices.
         var prevEnd = 0
-        for ((start, end) in tokens) {
-            val slot = text.substring(prevEnd, start)
-            if (slot.count { isHan(it) || (it.isLetter() && it.code < 128) } < 2) return null
-            prevEnd = end
+        for ((idx, token) in tokens.withIndex()) {
+            val slot = text.substring(prevEnd, token.first)
+            val words = slot.count { isHan(it) || (it.isLetter() && it.code < 128) }
+            if (words < 2) {
+                // The first slot may be empty: the recogniser sometimes drops the
+                // first item's name and the row starts with its price ("3元 粉条
+                // 鲜肉包 2元 …"). Any other short slot means the tokens are not
+                // item prices — "从3元涨到5元" carries one letter before its first.
+                if (idx == 0 && words == 0) { prevEnd = token.second; continue }
+                return null
+            }
+            prevEnd = token.second
         }
         return tokens.map { it.second }.toIntArray()
     }

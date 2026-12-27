@@ -60,7 +60,10 @@ object MenuReader {
     fun read(lines: List<OcrLine>): List<Sentence> {
         val all = SentenceSplitter.split(lines)
         val priceLines = lines.filter { SentenceSplitter.hasPrice(it.text) }
-        if (priceLines.size < 3) return all
+        if (priceLines.size < 3) {
+            android.util.Log.d("PinyinPeek", "menu: ${priceLines.size} price lines — no board, unpruned")
+            return all
+        }
         var left = Float.MAX_VALUE; var top = Float.MAX_VALUE
         var right = -Float.MAX_VALUE; var bottom = -Float.MAX_VALUE
         var pad = 0f
@@ -71,11 +74,18 @@ object MenuReader {
             pad = max(pad, box.bottom - box.top)
         }
         left -= pad; top -= pad; right += pad; bottom += pad
-        return all.filter { s ->
+        // Every decision on the log: a menu that keeps the stall's sign is a
+        // region this verbose can explain in one read of logcat.
+        val out = mutableListOf<Sentence>()
+        for (s in all) {
             val cx = (s.box.left + s.box.right) / 2f
             val cy = (s.box.top + s.box.bottom) / 2f
-            cx >= left && cx <= right && cy >= top && cy <= bottom
+            val inside = cx >= left && cx <= right && cy >= top && cy <= bottom
+            android.util.Log.d("PinyinPeek", "menu: ${if (inside) "keep" else "PRUNE"} '${s.text}' " +
+                "center=($cx,$cy) region=($left,$top)-($right,$bottom) pad=$pad rows=${priceLines.size}")
+            if (inside) out += s
         }
+        return out
     }
 
     /** The union of a line's character boxes, by fields only. */
