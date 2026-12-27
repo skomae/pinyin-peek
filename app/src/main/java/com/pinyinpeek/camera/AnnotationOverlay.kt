@@ -29,14 +29,14 @@ import com.pinyinpeek.translation.AnnotatedWord
 
 private val PINYIN_COLOR = Color(0xFF7EF29A)
 private val GLOSS_COLOR = Color(0xFFFFE08A)
-private val PILL_BG = Color(0xE6000000)
+internal val PILL_BG = Color(0xE6000000)
 
 /**
  * A measured label. [rect] is the pill, relative to the image's top-left, and is
  * worked out from the character box alone — never from [text], so a slightly
  * different reading of the same box draws the same pill in the same place.
  */
-private class Label(
+internal class Label(
     val text: TextLayoutResult,
     val rect: Rect,
     val rotated: Boolean,

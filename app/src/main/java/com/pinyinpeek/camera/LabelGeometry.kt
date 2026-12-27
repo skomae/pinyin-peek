@@ -43,6 +43,26 @@ object LabelGeometry {
     /** One line of a gloss pill is at most this share of a character height. */
     const val GLOSS_LINE = 0.42f
 
+    /** A translation pill spans at least this many character widths. */
+    const val TRANSLATION_WIDEN = 2.6f
+
+    /**
+     * The pill a sentence's translation is drawn in: above the sentence box,
+     * spanning its width, [lines] lines tall at [fontPx]. Sentence boxes are
+     * wide and short, so the pill runs across the box like a caption over it —
+     * the same fixed-container rule as the pinyin and gloss pills: the box
+     * decides the pill, the ladder decides the font inside it.
+     */
+    fun translationRect(box: RectF, charSize: Float, fontPx: Float, lines: Int): RectF {
+        val width = maxOf(box.width(), charSize * TRANSLATION_WIDEN)
+        val height = minOf(charSize * GLOSS_LINE, fontPx * LINE_EMS) * lines
+        val bottom = box.top + charSize * 0.1f
+        return RectF(
+            box.centerX() - width / 2f, bottom - height,
+            box.centerX() + width / 2f, bottom,
+        )
+    }
+
     /**
      * The one character size every label in a selection is drawn for: the median of
      * the character boxes, snapped to [QUANTUM]. Snapping is what keeps it still —

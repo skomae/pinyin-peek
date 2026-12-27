@@ -66,6 +66,8 @@ data class AppState(
     val readingIndex: Int = 0,
     /** The sentences of a whole-image reading and their translations. Null for a selection. */
     val wholeImage: WholeImage? = null,
+    /** EN style: translation captions over the photo instead of pinyin and gloss pills. */
+    val englishOverlay: Boolean = false,
 )
 
 /**
@@ -185,7 +187,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (!bounds.intersect(area)) return
         val rect = Rect(bounds.left.toInt(), bounds.top.toInt(),
             bounds.right.toInt().coerceAtLeast(bounds.left.toInt() + 1), bounds.bottom.toInt().coerceAtLeast(bounds.top.toInt() + 1))
-        scan(bmp, rect, degrees, whole = false)
+        scan(bmp, rect, degrees, whole = _state.value.englishOverlay)
+    }
+
+    /**
+     * Switches the overlay between pinyin and gloss pills and translation
+     * captions over the photo. A read that is already on screen is taken again
+     * in the new style, so the toggle answers at once; the choice sticks for
+     * the reads that follow.
+     */
+    fun setEnglishOverlay(on: Boolean) {
+        if (_state.value.englishOverlay == on) return
+        _state.value = _state.value.copy(englishOverlay = on)
+        val s = _state.value
+        val bmp = s.capturedBitmap ?: return
+        if (!s.hasSelection || s.recognizedText.isEmpty()) return
+        scan(bmp, s.selection, s.selAngle, whole = on)
     }
 
     /**

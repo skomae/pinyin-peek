@@ -505,7 +505,8 @@ private fun FrozenMode(state: AppState, cameraVm: CameraViewModel, onEngine: () 
 
         // Pinyin over each character, gloss beside each word. Drawn from whatever
         // the stabiliser is holding, so it stays put while a reading is in flight.
-        if (state.words.isNotEmpty()) {
+        // The EN style replaces both with translation captions over the sentences.
+        if (state.words.isNotEmpty() && !state.englishOverlay) {
             val corner = (Offset(baseX, baseY) * zoom).turned(angle) + pan
             AnnotationOverlay(
                 words = state.words,
@@ -528,6 +529,24 @@ private fun FrozenMode(state: AppState, cameraVm: CameraViewModel, onEngine: () 
                     degrees = angle - state.selAngle,
                     modifier = Modifier.fillMaxSize(),
                 )
+            }
+        }
+
+        // EN style: each sentence's translation as a caption pill over its box,
+        // in place of the pinyin and gloss pills.
+        if (state.englishOverlay) {
+            state.wholeImage?.let { wi ->
+                if (wi.sentences.isNotEmpty()) {
+                    val corner = (Offset(baseX, baseY) * zoom).turned(angle) + pan
+                    TranslationOverlay(
+                        sentences = wi.sentences,
+                        translations = wi.translations,
+                        scale = baseScale * zoom,
+                        offsetX = corner.x, offsetY = corner.y,
+                        degrees = angle - state.selAngle,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
 
@@ -649,6 +668,10 @@ private fun FrozenMode(state: AppState, cameraVm: CameraViewModel, onEngine: () 
                 FilledTonalButton(onClick = { cameraVm.readMenu(angle) }) {
                     Text("Menu", fontSize = 13.sp, color = Color.White)
                 }
+                FilledTonalButton(onClick = { cameraVm.setEnglishOverlay(!state.englishOverlay) }) {
+                    Text(if (state.englishOverlay) "EN ✓" else "EN", fontSize = 13.sp,
+                        color = if (state.englishOverlay) GLOW else Color.White)
+                }
                 TextButton(onClick = { cameraVm.retake() }) {
                     Icon(Icons.Default.Replay, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp)); Text(if (state.fromCamera) "Retake" else "Camera", color = Color.White)
@@ -719,7 +742,9 @@ private fun ResultBar(
                     }
                 }
             } else {
-                Text("Tap a word for its full definition", fontSize = 12.sp, color = Color(0xFF999999),
+                Text(if (state.englishOverlay) "EN style: translations over the text"
+                     else "Tap a word for its full definition",
+                    fontSize = 12.sp, color = Color(0xFF999999),
                     modifier = Modifier.padding(top = 4.dp))
             }
             // Reserved to a fixed height like the translation: the comparison result
@@ -748,6 +773,10 @@ private fun ResultBar(
                 }
                 TextButton(onClick = { cameraVm.reselect() }) {
                     Text("Reselect", fontSize = 12.sp, color = Color(0xFFBBBBBB))
+                }
+                TextButton(onClick = { cameraVm.setEnglishOverlay(!state.englishOverlay) }) {
+                    Text(if (state.englishOverlay) "EN ✓" else "EN", fontSize = 12.sp,
+                        color = if (state.englishOverlay) GLOW else Color(0xFF888888))
                 }
                 TextButton(onClick = { cameraVm.retake() }) {
                     Text(if (state.fromCamera) "Retake" else "Camera", fontSize = 12.sp, color = Color(0xFF888888))

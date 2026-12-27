@@ -184,6 +184,24 @@ fun main() {
     check("vertical gloss turns beside the column", gv.width() < gv.height() && gv.right <= boxA.right + 0.01f,
         gv.toString())
 
+    // Translation pills follow the same rule: a fixed container from the sentence
+    // box, one or two lines, sitting above it like a caption over the text.
+    val sentence = RectF(100f, 200f, 500f, 240f)
+    val t1 = LabelGeometry.translationRect(sentence, 40f, 11.2f, 1)
+    val t2 = LabelGeometry.translationRect(sentence, 40f, 11.2f, 2)
+    check("translation pill is a function of the box",
+        t1.left == LabelGeometry.translationRect(sentence, 40f, 11.2f, 1).left)
+    check("translation pill spans its sentence", near(t1.width(), 400f), t1.width().toString())
+    check("translation pill sits above its sentence",
+        t1.bottom <= sentence.top + 0.1f * 40f + 0.01f && t1.bottom > sentence.top - 1f, t1.toString())
+    check("two-line translation is twice as tall", near(t2.height(), 2f * t1.height()),
+        t1.height().toString() + "/" + t2.height().toString())
+    check("translation pill is centred on its sentence",
+        near(t1.left - sentence.centerX(), -(t1.right - sentence.centerX())))
+    val tSmall = LabelGeometry.translationRect(RectF(0f, 50f, 30f, 70f), 20f, 8f, 1)
+    check("a short sentence still gets a readable pill",
+        near(tSmall.width(), 20f * LabelGeometry.TRANSLATION_WIDEN), tSmall.width().toString())
+
     // The autosize range is bounded on both ends: never bigger than the base, never
     // vanishing, so a longer string cannot grow its pill.
     val steps = LabelGeometry.FONT_STEPS
